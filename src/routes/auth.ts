@@ -24,7 +24,8 @@ import { SELF_SERVICE_TTL_MS } from '../lib/selfService.js';
 
 // The handshake never issues a delegated token: proving key possession
 // proves the principal and nothing about whom it may act for, and no signed
-// delegation is accepted. A token gets the self-service lifetime rather than the owner's choice of one.
+// delegation is accepted. A token gets the self-service lifetime rather than
+// the owner's choice of one.
 
 // Stamped on every handshake-issued token. GET /tokens is the owner's only
 // view of what exists, and without this a self-service token is
@@ -33,7 +34,7 @@ import { SELF_SERVICE_TTL_MS } from '../lib/selfService.js';
 const AUTH_TOKEN_LABEL = 'did-challenge';
 
 /**
- * `{ error: { code, message } }` for the four handshake-specific codes,
+ * `{ error: { code, message } }` for the handshake-specific codes,
  * deliberately outside WireErrorCode — no Stack operation has begun at
  * this point, so none of these maps to a StackError. See
  * docs/spec/wire-format.md § Authentication.

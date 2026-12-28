@@ -940,6 +940,18 @@ describe('Records', () => {
       expect((filtered as { records: unknown[] }).records).toHaveLength(0);
     });
 
+    it('refuses a write from a non-owner who cannot read it with 403', async () => {
+      const { token } = await t.ctx.adapter.createToken({ subjectId: OTHER_ENTITY_ID });
+      expect((await req(t.app, 'GET', '/records/_config', { token })).status).toBe(404);
+
+      const { status, data } = await req(t.app, 'PATCH', '/records/_config/content', {
+        token,
+        body: { ownerEntityId: OTHER_ENTITY_ID },
+      });
+      expect(status).toBe(403);
+      expect((data as { error: { code: string } }).error.code).toBe('permission');
+    });
+
     it('is still addressable directly by id for the owner', async () => {
       const { status, data } = await req(t.app, 'GET', '/records/_config', { token: TEST_TOKEN });
       expect(status).toBe(200);
@@ -2199,6 +2211,39 @@ describe('Records', () => {
       });
       const versions = await t.ctx.adapter.getVersions(record.id);
       expect(versions.some((v) => v.typeId === NOTE_TYPE_ID)).toBe(true);
+    });
+  });
+
+  describe('POST /records/:id/restore/:version across type families', () => {
+    it('returns 403 for a write holder, who may still restore within the family', async () => {
+      const OTHER_FAMILY_ID = 'com.example.test/memo@1';
+      await t.ctx.stack.defineType({
+        id: OTHER_FAMILY_ID,
+        name: 'Memo',
+        schema: { body: { kind: 'text' as const, required: true as const } },
+      });
+      const grantee = { kind: 'entity' as const, entityId: OTHER_ENTITY_ID };
+      const record = await t.ctx.stack.create(
+        NOTE_TYPE_ID,
+        { body: 'as a note' },
+        {
+          permissions: [
+            { kind: 'permission', label: 'read', grantee },
+            { kind: 'permission', label: 'write', grantee },
+          ],
+        },
+      );
+      // Version 2 is the first under the other family, version 1 the last before it.
+      await t.ctx.stack.commitMigration(record.id, OTHER_FAMILY_ID, { body: 'as a memo' });
+      await t.ctx.stack.patchContent(record.id, { body: 'edited memo' });
+      const { token } = await t.ctx.adapter.createToken({ subjectId: OTHER_ENTITY_ID });
+
+      const within = await req(t.app, 'POST', `/records/${record.id}/restore/2`, { token });
+      expect(within.status).toBe(200);
+
+      const across = await req(t.app, 'POST', `/records/${record.id}/restore/1`, { token });
+      expect(across.status).toBe(403);
+      expect((across.data as { error: { code: string } }).error.code).toBe('permission');
     });
   });
 });
