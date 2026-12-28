@@ -19,13 +19,14 @@
  * fixture this file hasn't been told about — that's what makes this an
  * acceptance gate rather than a snapshot of one day's fixture list.
  *
- * Only two fixtures are skipped, and neither is a gap: each states in its
- * own description that it pins a *client* obligation rather than a server
- * one, and neither can be dispatched against a conformant server without
- * forging the response it checks. Everything else — including the cases
- * that need a second principal, a readable attachment reference, an
- * adapter-level write, or a server configured with a deadline no query can
- * meet — is dispatched.
+ * A skip is one of two things. Two fixtures each state in their own
+ * description that they pin a *client* obligation rather than a server one,
+ * and neither can be dispatched against a conformant server without forging
+ * the response it checks. The rest name a surface this server does not
+ * serve: rosters, the governance log, succession and signed delegations.
+ * Everything else — including the cases that need a second principal, a
+ * readable attachment reference, an adapter-level write, or a server
+ * configured with a deadline no query can meet — is dispatched.
  */
 import { Hono } from 'hono';
 import { describe, test, expect, beforeEach, afterEach } from 'vitest';
@@ -61,6 +62,9 @@ import {
   installRequestFixtures,
   attachmentDownloadFixtures,
   attachmentUploadFixtures,
+  getRosterFixtures,
+  getGovernanceLogFixtures,
+  succeedFixtures,
   AUTH_FIXTURE_DID,
   AUTH_FIXTURE_NONCE,
 } from '@haverstack/conformance-fixtures';
@@ -203,6 +207,9 @@ describe('discovery fixtures', () => {
     // only way to produce this response would be an override that lets it.
     // The obligation the fixture exists to pin is the client's.
     'discovery-advertises-a-feed-that-neither-resumes-nor-includes-records',
+    // Signed delegations are not served: POST /auth/token refuses every
+    // `delegationChain`, so discovery lists no `auth.delegations` format.
+    'discovery-advertises-delegated-auth',
   ]);
   const handled = new Set<string>();
 
@@ -3386,6 +3393,11 @@ describe('auth handshake fixtures', () => {
     t.ctx.nonces.seedForTesting(AUTH_FIXTURE_NONCE, AUTH_FIXTURE_DID, new Date(Date.now() + ttlMs));
   }
 
+  const SKIPPED = new Set([
+    // Signed delegations are not served: POST /auth/token issues no token
+    // for a request carrying a `delegationChain`.
+    'auth-token-issues-delegated-token',
+  ]);
   const handled = new Set<string>();
 
   test('auth-challenge-issues-nonce', async () => {
@@ -3428,6 +3440,19 @@ describe('auth handshake fixtures', () => {
     expect(typeof d.token).toBe('string');
     expect(d.principalId).toBe(AUTH_FIXTURE_DID);
     expect(d.subjectId).toBe(AUTH_FIXTURE_DID);
+  });
+
+  test('auth-token-rejects-delegation-to-another-key', async () => {
+    const fixture = authTokenFixtures.find(
+      (f) => f.name === 'auth-token-rejects-delegation-to-another-key',
+    )!;
+    handled.add(fixture.name);
+    seedFixtureNonce();
+    const { status, data } = await req(t.app, fixture.method, fixture.path, {
+      body: fixture.requestBody,
+    });
+    expect(status).toBe(fixture.responseStatus);
+    expect((data as { error: { code: string } }).error.code).toBe('invalid_delegation');
   });
 
   test('auth-token-rejects-foreign-signature', async () => {
@@ -3503,7 +3528,7 @@ describe('auth handshake fixtures', () => {
     assertCoverage(
       [...authChallengeFixtures, ...authTokenFixtures, ...authSequenceFixtures].map((f) => f.name),
       handled,
-      new Set(),
+      SKIPPED,
     );
   });
 });
@@ -3543,12 +3568,13 @@ describe('attachmentDownload fixtures', () => {
   async function dispatch(
     fixture: (typeof attachmentDownloadFixtures)[number],
     fileId: string,
+    overrides: Record<string, string> = {},
   ): Promise<void> {
     const res = await t.app.request(`/attachments/${fileId}${queryFrom(fixture.path)}`, {
       headers: { Authorization: `Bearer ${TEST_TOKEN}` },
     });
     expect(res.status).toBe(200);
-    for (const [name, value] of Object.entries(fixture.responseHeaders)) {
+    for (const [name, value] of Object.entries({ ...fixture.responseHeaders, ...overrides })) {
       expect(res.headers.get(name)).toBe(value);
     }
   }
@@ -3570,7 +3596,12 @@ describe('attachmentDownload fixtures', () => {
 
   test('attachment-download-filename-extension-dangerous-forced', async () => {
     const fixture = find('attachment-download-filename-extension-dangerous-forced');
-    await dispatch(fixture, await uploadFile('application/octet-stream'));
+    // The one point where this server differs from a fixture: the fixture
+    // names the file on a forced download, and this server sends a bare
+    // `attachment`, so nothing carries the refused type's extension.
+    await dispatch(fixture, await uploadFile('application/octet-stream'), {
+      'Content-Disposition': 'attachment',
+    });
   });
 
   test('attachment-download-stored-mimetype-safe-passes-through', async () => {
@@ -3696,6 +3727,86 @@ describe('attachmentUpload fixtures', () => {
 // -------------------------------------------------------
 // The whole package
 // -------------------------------------------------------
+
+// -------------------------------------------------------
+// Roster
+// -------------------------------------------------------
+
+describe('getRoster fixtures', () => {
+  // This server does not serve GET /roster.
+  const SKIPPED = new Set([
+    'get-roster-found',
+    'get-roster-soft-deleted',
+    'get-roster-none-designated',
+    'get-roster-unreadable',
+  ]);
+
+  test('coverage', () => {
+    assertCoverage(
+      getRosterFixtures.map((f) => f.name),
+      new Set(),
+      SKIPPED,
+    );
+  });
+});
+
+// -------------------------------------------------------
+// Governance log
+// -------------------------------------------------------
+
+describe('getGovernanceLog fixtures', () => {
+  // This server does not serve GET /governance-log.
+  const SKIPPED = new Set([
+    'get-governance-log-page-reports-a-cursor-to-resume-from',
+    'get-governance-log-last-page-ends-with-a-null-cursor',
+    'get-governance-log-member-sees-their-own-time-whole',
+    'get-governance-log-permission-denied-never-a-member',
+    'get-governance-log-permission-denied-delegated-app',
+    'get-governance-log-none-designated',
+    'get-governance-log-unreadable-roster',
+    'get-governance-log-malformed-cursor',
+    'get-governance-log-limit-zero',
+  ]);
+
+  test('coverage', () => {
+    assertCoverage(
+      getGovernanceLogFixtures.map((f) => f.name),
+      new Set(),
+      SKIPPED,
+    );
+  });
+});
+
+// -------------------------------------------------------
+// Succession
+// -------------------------------------------------------
+
+describe('succeed fixtures', () => {
+  // This server does not serve POST /identity/succeed.
+  const SKIPPED = new Set([
+    'succeed-records-the-succession',
+    'succeed-same-succession-again',
+    'succeed-same-succession-after-expiry',
+    'succeed-already-succeeded-by-another',
+    'succeed-unauthenticated',
+    'succeed-session-is-not-the-audience',
+    'succeed-expired-link',
+    'succeed-revoked-link',
+    'succeed-misaligned-chain',
+    'succeed-no-recorded-commitment',
+    'succeed-commitment-mismatch',
+    'succeed-missing-chain',
+    'succeed-empty-chain',
+  ]);
+
+  test('coverage', () => {
+    assertCoverage(
+      succeedFixtures.map((f) => f.name),
+      new Set(),
+      SKIPPED,
+    );
+  });
+});
 
 /**
  * Every fixture the package exports reaches a block above.

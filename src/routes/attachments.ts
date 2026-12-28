@@ -8,7 +8,8 @@ import {
 import {
   resolveAttachmentDownloadContentType,
   resolveReferencedAttachment,
-  parseUploadFilename,
+  parseContentDispositionFilename,
+  attachmentContentDisposition,
   NOSNIFF_HEADER_NAME,
   NOSNIFF_HEADER_VALUE,
   parseDownloadParams,
@@ -43,7 +44,7 @@ export function attachmentRoutes(ctx: StackContext, maxAttachmentBytes: number):
   // record afterward. See docs/spec/wire-format.md § Upload.
   app.post('/', knownParams('appId'), attachmentBodyLimit, requireAuth(), async (c) => {
     const mimeType = c.req.header('Content-Type') || 'application/octet-stream';
-    const filename = parseUploadFilename(c.req.header('Content-Disposition'));
+    const filename = parseContentDispositionFilename(c.req.header('Content-Disposition'));
     const appId = c.req.query('appId') || undefined;
 
     const data = new Uint8Array(await c.req.arrayBuffer());
@@ -90,19 +91,14 @@ export function attachmentRoutes(ctx: StackContext, maxAttachmentBytes: number):
       storedMimeType: firstRecord?.content.mimeType,
     });
     // When the dangerous-type policy overrides the candidate, the filename
-    // goes too: forcing Content-Type alone won't stop a browser sniffing
-    // the body back into the original type without both nosniff and a
-    // non-inline disposition.
+    // goes too: a forced download is a bare `attachment`, carrying nothing
+    // that names the type it was forced out of.
     const filename = forced ? undefined : (filenameParam ?? referenced?.content.filename);
-
-    const disposition = filename
-      ? `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`
-      : 'attachment';
 
     return c.newResponse(data as unknown as Uint8Array<ArrayBuffer>, 200, {
       'Content-Type': contentType,
       'Content-Length': String(data.byteLength),
-      'Content-Disposition': disposition,
+      'Content-Disposition': attachmentContentDisposition({ filename, forced }),
       [NOSNIFF_HEADER_NAME]: NOSNIFF_HEADER_VALUE,
     });
   });

@@ -221,7 +221,9 @@ describe('GET /attachments/:fileId', () => {
       headers: { Authorization: `Bearer ${TEST_TOKEN}` },
     });
     expect(res.status).toBe(200);
-    expect(res.headers.get('Content-Disposition')).toBe("attachment; filename*=UTF-8''photo.png");
+    expect(res.headers.get('Content-Disposition')).toBe(
+      `inline; filename="photo.png"; filename*=UTF-8''photo.png`,
+    );
   });
 
   it('infers Content-Type from ?filename extension when no ?contentType is given', async () => {
@@ -240,6 +242,39 @@ describe('GET /attachments/:fileId', () => {
     });
     expect(res.status).toBe(200);
     expect(res.headers.get('Content-Type')).toBe('application/octet-stream');
+  });
+
+  it('serves a safe type with no filename as a bare inline', async () => {
+    const record = await t.ctx.stack.putAttachment(new TextEncoder().encode('unnamed'), {
+      mimeType: 'application/pdf',
+    });
+    const { fileId } = record.content as { fileId: string };
+    const res = await t.app.request(`/attachments/${fileId}`, {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    expect(res.headers.get('Content-Disposition')).toBe('inline');
+  });
+
+  it('gives a non-ASCII filename an ASCII fallback beside the exact name', async () => {
+    const fileId = await putFile(t.ctx);
+    const res = await t.app.request(`/attachments/${fileId}?filename=caf%C3%A9.txt`, {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    expect(res.headers.get('Content-Disposition')).toBe(
+      `inline; filename="caf_.txt"; filename*=UTF-8''caf%C3%A9.txt`,
+    );
+  });
+
+  it('forces a dangerous stored type to a bare attachment, leaving its filename off', async () => {
+    const record = await t.ctx.stack.putAttachment(new TextEncoder().encode('<p>hi</p>'), {
+      mimeType: 'text/html',
+      filename: 'page.html',
+    });
+    const { fileId } = record.content as { fileId: string };
+    const res = await t.app.request(`/attachments/${fileId}`, {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    expect(res.headers.get('Content-Disposition')).toBe('attachment');
   });
 
   it('drops a dangerous ?filename from Content-Disposition once its extension forces the type', async () => {
@@ -285,7 +320,9 @@ describe('GET /attachments/:fileId', () => {
       headers: { Authorization: `Bearer ${TEST_TOKEN}` },
     });
     expect(res.status).toBe(200);
-    expect(res.headers.get('Content-Disposition')).toBe("attachment; filename*=UTF-8''first.txt");
+    expect(res.headers.get('Content-Disposition')).toBe(
+      `inline; filename="first.txt"; filename*=UTF-8''first.txt`,
+    );
   });
 
   it("prefers the requester's own record for filename over the first-recorded record", async () => {
@@ -307,7 +344,9 @@ describe('GET /attachments/:fileId', () => {
     });
     expect(res.status).toBe(200);
     expect(res.headers.get('Content-Type')).toBe('text/plain');
-    expect(res.headers.get('Content-Disposition')).toBe("attachment; filename*=UTF-8''mine.txt");
+    expect(res.headers.get('Content-Disposition')).toBe(
+      `inline; filename="mine.txt"; filename*=UTF-8''mine.txt`,
+    );
   });
 
   it('forces a dangerous stored mimeType to application/octet-stream', async () => {

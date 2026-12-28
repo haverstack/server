@@ -69,6 +69,8 @@ POST /auth/token       { "did": "...", "nonce": "...", "signature": "..." }
 
 `POST /auth/token` never delegates: `principalId` and `subjectId` in the response are always equal, since proving key possession proves the principal and says nothing about whom that key may act for. A delegated token is only ever asserted by the owner out of band, via `POST /tokens`' `subjectId`.
 
+Signed delegations are not accepted: a request carrying a well-formed `delegationChain` is answered `401` `invalid_delegation` and issues no token, and it spends the nonce it names. A `delegationChain` that is not a non-empty array of base64url strings is `422`. Discovery advertises no `auth.delegations`.
+
 A nonce is single-use, bound to the DID it was issued for, and expires per the `expiresAt` `POST /auth/challenge` returns (5 minutes). Redeeming it — successfully or not — spends it; a second redemption of the same nonce always fails. A redemption naming a _different_ DID than the nonce was issued to spends nothing, so a third party who learns a nonce cannot burn it out from under its holder.
 
 Both endpoints require a `did:key`. Other DID methods are well-formed DIDs but are refused with `invalid_did`: verification decodes the Ed25519 public key straight out of the DID, so no other method could produce a signature this server can check.
@@ -79,12 +81,13 @@ Handshake-issued tokens carry the label `did-challenge` and a 7-day expiry. The 
 
 Auth failures use their own vocabulary, deliberately outside the `WireErrorCode` taxonomy used elsewhere in this document — no Stack operation has begun yet, so none of these is a `StackError`:
 
-| Code                | Status | Meaning                                               | Retryable |
-| ------------------- | ------ | ----------------------------------------------------- | --------- |
-| `invalid_did`       | 400    | Not a well-formed `did:key`                           | No        |
-| `unknown_nonce`     | 401    | Never issued, already spent, or issued to another DID | Yes       |
-| `expired_nonce`     | 401    | Past `expiresAt`                                      | Yes       |
-| `invalid_signature` | 401    | Does not verify against the payload                   | No        |
+| Code                 | Status | Meaning                                               | Retryable |
+| -------------------- | ------ | ----------------------------------------------------- | --------- |
+| `invalid_did`        | 400    | Not a well-formed `did:key`                           | No        |
+| `unknown_nonce`      | 401    | Never issued, already spent, or issued to another DID | Yes       |
+| `expired_nonce`      | 401    | Past `expiresAt`                                      | Yes       |
+| `invalid_signature`  | 401    | Does not verify against the payload                   | No        |
+| `invalid_delegation` | 401    | The request carries a `delegationChain`               | No        |
 
 The retryable column is why these carry a `code` at all rather than being bodyless 401s like other auth failures on this server: a stale or unknown nonce means re-run the handshake once from `POST /auth/challenge`; a rejected signature will be rejected identically forever, so a client that retried it would loop. `unknown_nonce` deliberately does not distinguish "never issued" from "already spent" from "issued to a different DID" — the three differ only in what an attacker would learn.
 
@@ -147,7 +150,7 @@ Version history and the [journal](#journal) require the same access a content wr
 
 **A snapshot carries content and the `typeId` it was read under, and nothing else.** No version has ever captured `parentId`, `unlistedAt`, `permissions` or `associations`, since none of those bumps a version, so `POST /records/:id/restore/:version` settles content and `typeId` alone: the record comes back in whatever container it is in now, listed however it is listed now, reachable by whoever reaches it now. Undoing a move is a `PUT .../parent` — the journal entry for the move is what names where it came from.
 
-`POST /records/:id/migrate` is the only way a record's `typeId` changes after creation. Body is `{ toTypeId, content }`: `content` is the full post-migration content, computed client-side by the type's owning app; the server validates it against `toTypeId`'s schema before writing and leaves a pre-migration snapshot in version history. It is served to the stack owner acting alone, and to an [installed app](#installs) migrating within the families its install claims; anyone else gets `403` whatever grant or record-level permission they hold. An undefined `toTypeId` is `400`: there is no schema for the content to fail against.
+`POST /records/:id/migrate` is the only way a record's `typeId` changes after creation. Body is `{ toTypeId, content }`: `content` is the full post-migration content, computed client-side by the type's owning app; the server validates it against `toTypeId`'s schema before writing and leaves a pre-migration snapshot in version history. It is served to the stack owner acting alone, and to an [installed app](#installs) migrating within the families its install claims; anyone else gets `403` whatever grant or record-level permission they hold. Restoring a snapshot from another type family passes the same gate. An undefined `toTypeId` is `400`: there is no schema for the content to fail against.
 
 ### Create, undelete and optimistic concurrency
 
@@ -321,9 +324,9 @@ This server is single-process: `GET /changes` reports only writes made through t
 | DELETE | `/attachments/:fileId` | Owner only | Delete a file                                                    |
 | POST   | `/attachments/gc`      | Owner only | Sweep and delete orphaned attachment bytes                       |
 
-`POST /attachments` takes the raw bytes as the request body, `Content-Type` as the declared `mimeType` (defaults to `application/octet-stream`), an optional `Content-Disposition` header for the filename (RFC 5987 `filename*` form), and an optional `?appId=` query param. It returns the created `_attachment@1` record (`200`) — the same shape as `POST /records` — not a bare `fileId`. Requires a `create` grant on `_attachment@1`; anonymous requests get `401`, an authenticated requester with no grant gets `403`.
+`POST /attachments` takes the raw bytes as the request body, `Content-Type` as the declared `mimeType` (defaults to `application/octet-stream`), an optional `Content-Disposition` header for the filename (`filename*` in UTF-8, preferred, or `filename`), and an optional `?appId=` query param. It returns the created `_attachment@1` record (`200`) — the same shape as `POST /records` — not a bare `fileId`. Requires a `create` grant on `_attachment@1`; anonymous requests get `401`, an authenticated requester with no grant gets `403`.
 
-`GET /attachments/:fileId` resolves `Content-Type` from three sources, in order: the `?contentType` query param, extension inference from `?filename`, then the fileId's stored metadata (the first-recorded `_attachment@1` record's `mimeType`, by earliest `createdAt`). Whichever candidate wins is checked against a safe-list (`image/*` except `svg+xml`, `video/*`, `audio/*`, `application/pdf`, `text/plain`, `application/octet-stream`); anything else is served as `application/octet-stream` instead, regardless of which source produced it. When the candidate is forced this way, `Content-Disposition` is also forced to a bare `attachment` with no filename — Content-Type forcing alone doesn't stop a browser from sniffing the body back into the original type without both `nosniff` and a non-inline disposition. Otherwise `Content-Disposition`'s filename resolves as: `?filename` if given, else the requester's own `_attachment@1` record (by `createdBy.subjectId`), else the first-recorded record's. `X-Content-Type-Options: nosniff` is set on every response. For a non-owner requester, a missing fileId and one they simply can't access are indistinguishable — both return `403` (`401` if the requester is anonymous) — so a guessed fileId can't be used to probe whether specific bytes exist on the stack.
+`GET /attachments/:fileId` resolves `Content-Type` from three sources, in order: the `?contentType` query param, extension inference from `?filename`, then the fileId's stored metadata (the first-recorded `_attachment@1` record's `mimeType`, by earliest `createdAt`). Whichever candidate wins is checked against a safe-list (`image/*` except `svg+xml`, `video/*`, `audio/*`, `application/pdf`, `text/plain`, `application/octet-stream`); anything else is served as `application/octet-stream` instead, regardless of which source produced it. When the candidate is forced this way, `Content-Disposition` is a bare `attachment` with no filename — Content-Type forcing alone doesn't stop a browser from sniffing the body back into the original type without both `nosniff` and a non-inline disposition. Otherwise it is `inline`, followed by the filename when there is one, as a quoted ASCII `filename` (other characters replaced by `_`) beside the exact name in `filename*`. The filename resolves as: `?filename` if given, else the requester's own `_attachment@1` record (by `createdBy.subjectId`), else the first-recorded record's. `X-Content-Type-Options: nosniff` is set on every response. For a non-owner requester, a missing fileId and one they simply can't access are indistinguishable — both return `403` (`401` if the requester is anonymous) — so a guessed fileId can't be used to probe whether specific bytes exist on the stack.
 
 `POST /attachments/gc` sweeps for attachment bytes unreachable from any record — live or soft-deleted — and deletes both the bytes and their `_attachment@1` metadata. Body is `{ graceMs?, dryRun? }`, both optional: `graceMs` is how recently-uploaded an unreferenced file must be to survive collection (default 24 hours, covering the upload-then-associate window; `0` collects immediately), `dryRun` computes the result without deleting anything. Returns `{ deletedFileIds: [fileId...], reclaimedBytes }`. No built-in scheduling — invoke it directly, or drive it from an external cron; `dryRun` makes a probe-first workflow safe.
 
@@ -409,7 +412,7 @@ DELETE /records/:id                        — withdraw one (soft delete)
 POST   /records/:id/undelete               — put it back
 ```
 
-A write is an ordinary `POST /records` whose `typeId` is `_grant@1` and whose content is `{ baseId, actions, grantee }`. `baseId` names a type family, so a grant reaches every version of it; a versioned value (`com.example/comment@1`) or a family a grant cannot target (`_grant`, `_config`, `_app`, `_install`) is `422`:
+A write is an ordinary `POST /records` whose `typeId` is `_grant@1` and whose content is `{ baseId, actions, grantee }`. `baseId` names a type family, so a grant reaches every version of it; a versioned value (`com.example/comment@1`) or a family a grant cannot target (`_grant`, `_config`, `_app`, `_install`, `_revocation`, `_succession`, `_charter`) is `422`:
 
 ```json
 {
@@ -424,7 +427,9 @@ A write is an ordinary `POST /records` whose `typeId` is `_grant@1` and whose co
 
 **Only the stack owner acting alone writes a grant.** No grant can confer it — `_grant` is among the families a grant cannot target — and no record-level `write` element reaches it either, so a delegated token is refused however the owner issued it. Editing an existing grant is refused on the same terms as minting a fresh one, since rewriting a grant's `actions`, `baseId` or `grantee` reaches the same escalation by another route. The fence covers every write verb, not merely the content one: every aspect write, `DELETE /records/:id`, `POST /records/:id/undelete` and `POST /records/:id/restore/:version` are all refused. A requester who can read the grant gets `403`; one who cannot gets `404`, per the disclosure rule above.
 
-Reads are not fenced: `GET /records/:id`, `GET /records/:id/versions` and `GET /records/:id/versions/:version` on a grant stay on their ordinary gates, so a write-holder can audit the grant they hold. History is the mutate surface, so a `read` element alone does not reach it.
+Writes to `_config` are likewise the owner's acting alone: anyone else gets `403`, including a requester who cannot read it.
+
+Reads of a grant are not fenced: `GET /records/:id`, `GET /records/:id/versions` and `GET /records/:id/versions/:version` on a grant stay on their ordinary gates, so a write-holder can audit the grant they hold. History is the mutate surface, so a `read` element alone does not reach it.
 
 **Listing is enumeration, so listing state applies.** A grant created with `unlistedAt` still confers — withholding a record from enumeration decides nothing about what it means — but it is excluded from `GET /records?typeId=_grant@1` like any other unlisted record. Pass `includeUnlisted=true` (owner only) to see every grant, which is what a "what have I granted" view needs: a grant that confers and cannot be found is the one state worth avoiding.
 

@@ -23,8 +23,8 @@ import { createExpiredTokenSweeper } from '../lib/tokenSweep.js';
 import { SELF_SERVICE_TTL_MS } from '../lib/selfService.js';
 
 // The handshake never issues a delegated token: proving key possession
-// proves the principal and nothing about whom it may act for. It gets the
-// self-service lifetime rather than the owner's choice of one.
+// proves the principal and nothing about whom it may act for, and no signed
+// delegation is accepted. A token gets the self-service lifetime rather than the owner's choice of one.
 
 // Stamped on every handshake-issued token. GET /tokens is the owner's only
 // view of what exists, and without this a self-service token is
@@ -62,6 +62,13 @@ export function authRoutes(ctx: StackContext, authOrigin: string, logger: Logger
   // Unauthenticated for the same reason.
   app.post('/token', knownParams(), async (c) => {
     const body = parseAuthTokenBody(await readJson(c));
+    // A chain asks for a token acting for someone else, so it is refused
+    // outright rather than answered with an undelegated one. The nonce is
+    // still spent, as on every redemption attempt.
+    if (body.delegationChain !== undefined) {
+      ctx.nonces.redeem(body.did, body.nonce);
+      return authError(c, 'invalid_delegation', 'Delegation chains are not accepted');
+    }
     if (!isValidDidKey(body.did)) {
       return authError(c, 'invalid_did', 'Not a valid did:key');
     }
