@@ -3,8 +3,9 @@
 // everything by contract, so a page size can't be supplied on the caller's
 // behalf without silently truncating exactly the caller reading the whole
 // thing. This server bounds a page and says so in `cursor` instead, as the
-// spec lets it. See docs/spec/wire-format.md § Versions, § Journal
-// and § Blobs.
+// spec lets it. The governance log, whose cursor is core's own, takes the
+// same cap. See docs/spec/wire-format.md § Versions, § Journal, § Blobs
+// and § Governance log.
 export const MAX_PAGE = 500;
 
 /**
