@@ -87,9 +87,8 @@ export function requireAuth(): MiddlewareHandler<AppEnv> {
  */
 export function requireOwner(stack: Stack): MiddlewareHandler<AppEnv> {
   return sessionGate(async (scope, session) => {
-    if (scope.ownerActingAlone) return;
-    // A refused chain is a 401 here as everywhere, not a 403.
+    // First, since ownerActingAlone says nothing about a chain.
     await assertSessionHolds(stack, session);
-    throw new StackPermissionError('Owner access required');
+    if (!scope.ownerActingAlone) throw new StackPermissionError('Owner access required');
   });
 }

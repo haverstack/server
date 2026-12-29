@@ -111,13 +111,13 @@ export function changeRoutes(
       onEnd: (listener: () => void) => void;
     };
 
-    // Core ends a subscription whose delegation is refused, and hands any
-    // delivery failure here. Either way a frame is missing, so the
-    // connection closes and the client reconciles on reconnect.
+    // For a failed delivery or replay. Either way a frame is missing, so the
+    // connection closes and the client reconciles on reconnect. A refused
+    // delegation is an expected end rather than a fault.
     const reportFailure = (err: unknown) => {
       const context = { err, requestId: c.get('requestId') };
       if (err instanceof DelegationRefusedError) logger.info(context, 'Change feed refused');
-      else logger.error(context, 'Change feed subscription failed');
+      else logger.error(context, 'Change feed connection ended with an error');
     };
 
     // `resume: false` — a discovery-conformant server that mints no cursors
@@ -288,11 +288,10 @@ export function changeRoutes(
           gate.send(() => stream.write(': keepalive\n\n'));
         }, keepaliveMs);
 
-        // A revoked or expired token, or a chain that no longer holds, must
-        // stop delivering. The owner's
-        // static bearer token never expires (authMiddleware compares it
-        // directly, not via the token store), so only a minted session needs
-        // re-checking; an anonymous connection has no token to revoke.
+        // A revoked or expired token, or a refused chain, must stop delivering.
+        // The owner's static bearer token never expires (authMiddleware
+        // compares it directly, not via the token store), so only a minted
+        // session needs re-checking; an anonymous one has no token to revoke.
         const isOwnerToken =
           bearerToken !== undefined && safeCompare(bearerToken, config.ownerToken);
         sessionCheck =
@@ -318,10 +317,7 @@ export function changeRoutes(
         // message to the client as an `error` frame. Catching keeps internal
         // detail off a stream any anonymous caller can open, and a closed
         // connection is a repair the client already knows how to make.
-        logger.error(
-          { err, requestId: c.get('requestId') },
-          'Change feed connection ended with an error',
-        );
+        reportFailure(err);
       } finally {
         if (keepalive) clearInterval(keepalive);
         if (sessionCheck) clearInterval(sessionCheck);

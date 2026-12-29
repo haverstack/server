@@ -123,6 +123,16 @@ describe('a delegated session', () => {
     }
   });
 
+  it('is refused on an owner-only surface even when the owner is both parties', async () => {
+    const { ownerEntityId } = t.ctx.stack;
+    const { token } = await t.ctx.tokens.createToken({
+      principalId: ownerEntityId,
+      subjectId: ownerEntityId,
+      delegationChain: [new Uint8Array([1])],
+    });
+    await expectRefused(token, 'GET', '/tokens');
+  });
+
   it('is refused alike on every surface that answers a session', async () => {
     const { token, cid } = await delegatedToken();
     await revoke(cid);

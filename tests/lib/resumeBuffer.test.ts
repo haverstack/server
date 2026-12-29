@@ -99,10 +99,17 @@ describe('resumeBufferKey', () => {
     expect(a).toBe(b);
   });
 
-  it('differs across sessions, filters, the includeRecords choice, or includeUnlisted', () => {
+  it('differs across sessions, chains, filters, includeRecords, or includeUnlisted', () => {
     const base = { filter: {}, includeRecords: false };
     const anon = resumeBufferKey({ principalId: null, subjectId: null, ...base });
     const authed = resumeBufferKey({ principalId: 'p1', subjectId: 's1', ...base });
+    const chained = (link: number) =>
+      resumeBufferKey({
+        principalId: 'p1',
+        subjectId: 's1',
+        delegationChain: [new Uint8Array([link])],
+        ...base,
+      });
     const filtered = resumeBufferKey({
       principalId: null,
       subjectId: null,
@@ -122,8 +129,16 @@ describe('resumeBufferKey', () => {
       filter: { includeUnlisted: true },
     });
 
-    const keys = new Set([anon, authed, filtered, withRecords, withUnlisted]);
-    expect(keys.size).toBe(5);
+    const keys = new Set([
+      anon,
+      authed,
+      chained(1),
+      chained(2),
+      filtered,
+      withRecords,
+      withUnlisted,
+    ]);
+    expect(keys.size).toBe(7);
   });
 
   // A buffer opens one subscription carrying the filter of whichever

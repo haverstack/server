@@ -459,6 +459,12 @@ describe('invalid bearer credentials', () => {
     expect((data as { records: unknown[] }).records.length).toBe(1);
   });
 
+  it('answers a missing token on a requireAuth() route with a bodyless 401', async () => {
+    const { status, data } = await req(t.app, 'GET', '/entity');
+    expect(status).toBe(401);
+    expect(data).toBe('');
+  });
+
   it('rejects an unknown token on a requireAuth() route with 401 too', async () => {
     const { status } = await req(t.app, 'GET', '/entity', { token: 'not-a-real-token' });
     expect(status).toBe(401);

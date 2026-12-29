@@ -16,8 +16,8 @@ import { unauthorized } from './auth.js';
  * (thrown directly by routes or surfaced from `Stack`/`ScopedStack`) with
  * the wire-format's typed `{ error: { code, message } }` body. A refused
  * delegation chain has no code and refuses the session, so it is the
- * bodyless 401. Anything else is an unanticipated bug: log it and return a bodyless 500 rather
- * than guessing at a taxonomy it doesn't belong to.
+ * bodyless 401. Anything else is an unanticipated bug: log it and answer
+ * a generic 500 rather than guessing at a taxonomy it doesn't belong to.
  *
  * `stack` is the unscoped root Stack, used only to probe existence for the
  * refusal log below — never to read content or bypass a permission check
