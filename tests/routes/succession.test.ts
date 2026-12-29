@@ -121,7 +121,12 @@ describe('after the stack owner is succeeded', () => {
     });
     const request = new Request('http://localhost/tokens', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${oldToken}`, 'Content-Type': 'application/json' },
+      // A declared length, so the body limit passes the request on unread.
+      headers: {
+        Authorization: `Bearer ${oldToken}`,
+        'Content-Type': 'application/json',
+        'Content-Length': '2',
+      },
       body: new ReadableStream<Uint8Array>(
         {
           start: (controller) => {
