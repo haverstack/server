@@ -411,7 +411,7 @@ GET /governance?limit=50      — at most 50 entries
 
 Answers `{ "entries": [{ "recordId", "entry" }], "cursor": ... }`. Each `entry` is spelled as a [journal](#journal) entry, and `recordId` names the record whose journal holds it. Entries are whole, permission elements included.
 
-`cursor` is opaque, sent back as `after`, and `null` once nothing follows. This server caps a page at 500 entries, so a page may be shorter than the `limit` asked for.
+`cursor` is opaque, sent back as `after`, and `null` once nothing follows. This server caps a page at 500 entries, so a page may be shorter than the `limit` asked for. A short page must not be read as the end of the log.
 
 The owner acting alone sees every entry, and a member sees the entries from while they were a member. What the log covers is in core's [Journal § The governance log](https://github.com/haverstack/core/blob/main/docs/spec/journal.md#the-governance-log). No token is required; refusals are:
 

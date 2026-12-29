@@ -23,7 +23,7 @@
  * description that they pin a *client* obligation rather than a server one,
  * and neither can be dispatched against a conformant server without forging
  * the response it checks. The rest name a surface this server does not
- * serve: rosters, the governance log, succession and signed delegations.
+ * serve: succession and signed delegations.
  * Everything else — including the cases that need a second principal, a
  * readable attachment reference, an adapter-level write, or a server
  * configured with a deadline no query can meet — is dispatched.
