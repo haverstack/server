@@ -5,12 +5,13 @@ import type { AppEnv } from '../types.js';
 import type { StackContext } from '../stack.js';
 import type { Config } from '../config.js';
 import type { RecordChange } from '@haverstack/core';
-import { StackBadRequestError } from '@haverstack/core';
+import { DelegationRefusedError, StackBadRequestError } from '@haverstack/core';
 import { parseChangeParams } from '@haverstack/core/wire';
 import { serializeChange, isValidCursor } from '@haverstack/wire-types';
 import type { ChangeResetReason } from '@haverstack/wire-types';
 import type { Logger } from 'pino';
 import { safeCompare } from '../middleware/auth.js';
+import { assertSessionHolds } from '../lib/delegation.js';
 import { FrameGate } from '../lib/frameGate.js';
 import { Held } from '../lib/held.js';
 import { decodeCursor } from '../lib/resumeCursor.js';
@@ -103,19 +104,44 @@ export function changeRoutes(
 
     /** Writes one frame; false once the gate has tripped and the connection is closing. */
     type Send = (event: string, data: unknown, id?: string) => boolean;
-    type Feed = { run: (send: Send) => Promise<void>; unsubscribe: () => void };
+    type Feed = {
+      run: (send: Send) => Promise<void>;
+      unsubscribe: () => void;
+      /** Calls `listener` if the subscription fails, which ends the connection. */
+      onEnd: (listener: () => void) => void;
+    };
+
+    // Core ends a subscription whose delegation is refused, and hands any
+    // delivery failure here. Either way a frame is missing, so the
+    // connection closes and the client reconciles on reconnect.
+    const reportFailure = (err: unknown) => {
+      const context = { err, requestId: c.get('requestId') };
+      if (err instanceof DelegationRefusedError) logger.info(context, 'Change feed refused');
+      else logger.error(context, 'Change feed subscription failed');
+    };
 
     // `resume: false` — a discovery-conformant server that mints no cursors
     // at all, reachable only through WellknownRouteOptions' matching test
     // toggle. Changes arriving before the stream opens are held for it.
     const plainFeed = async (): Promise<Feed> => {
       const held = new Held<RecordChange>();
+      let failed = false;
+      let end: (() => void) | undefined;
       const unsubscribe = await scope.subscribe((change: RecordChange) => held.push(change), {
         filter,
         includeRecords,
+        onError: (err) => {
+          reportFailure(err);
+          failed = true;
+          end?.();
+        },
       });
       return {
         unsubscribe,
+        onEnd: (listener) => {
+          end = listener;
+          if (failed) listener();
+        },
         run: async (send) => {
           send('ready', {});
           if (presentedRaw !== undefined) {
@@ -128,14 +154,26 @@ export function changeRoutes(
     };
 
     const resumableFeed = async (): Promise<Feed> => {
+      // A retained buffer subscribes nothing, so the chain is checked here,
+      // where a refusal is still an ordinary error response.
+      await assertSessionHolds(ctx.stack, auth);
+
       const key = resumeBufferKey({
+        delegationChain: auth?.delegationChain,
         principalId: scope.principalId,
         subjectId: scope.subjectId,
         filter,
         includeRecords,
       });
-      const buffer = await resumeBuffers.acquire(key, (onChange) =>
-        scope.subscribe(onChange, { filter, includeRecords }),
+      const buffer = await resumeBuffers.acquire(key, (onChange, onFailure) =>
+        scope.subscribe(onChange, {
+          filter,
+          includeRecords,
+          onError: (err) => {
+            reportFailure(err);
+            onFailure();
+          },
+        }),
       );
 
       // Attached before anything below awaits, so there is no gap
@@ -146,14 +184,23 @@ export function changeRoutes(
       const live = new Held<ResumeEntry>();
       const detachLive = buffer.subscribeLive((entry) => live.push(entry));
 
+      let detachEnd: (() => void) | undefined;
+
       return {
         unsubscribe: () => {
           detachLive();
-          resumeBuffers.release(key);
+          detachEnd?.();
+          resumeBuffers.release(key, buffer);
+        },
+        onEnd: (listener) => {
+          detachEnd = buffer.onEnd(listener);
         },
         run: async (send) => {
           let resetReason: ChangeResetReason | undefined;
           let backlog: ResumeEntry[] = [];
+          // A change arriving between the live attach and the backlog
+          // snapshot is in both, and is replayed once.
+          let replayedUpTo = 0;
           if (presentedRaw !== undefined) {
             const decoded = decodeCursor(presentedRaw);
             if (!decoded || decoded.bufferId !== buffer.id) {
@@ -163,8 +210,12 @@ export function changeRoutes(
               resetReason = 'cursor_expired';
             } else {
               const outcome = buffer.entriesAfter(decoded.n);
-              if (outcome.status === 'ok') backlog = outcome.entries;
-              else resetReason = outcome.status;
+              if (outcome.status === 'ok') {
+                backlog = outcome.entries;
+                replayedUpTo = backlog.at(-1)?.n ?? 0;
+              } else {
+                resetReason = outcome.status;
+              }
             }
           }
 
@@ -188,7 +239,9 @@ export function changeRoutes(
             }
           }
 
-          live.open((entry) => send('record', entry.frame, entry.frame.cursor));
+          live.open(
+            (entry) => entry.n <= replayedUpTo || send('record', entry.frame, entry.frame.cursor),
+          );
         },
       };
     };
@@ -196,8 +249,8 @@ export function changeRoutes(
     // Subscribed before the stream opens, so whatever subscribe() refuses,
     // includeUnlisted from anyone but the owner acting alone among it, is
     // answered as an ordinary error response rather than a 200 that closes
-    // silently. A reused resume buffer was subscribed for this same session
-    // and filter, whose standing cannot differ.
+    // silently. A reused resume buffer was subscribed for this same session,
+    // chain and filter, and its chain is checked again before it is used.
     const feed = resumeEnabled ? await resumableFeed() : await plainFeed();
 
     return streamSSE(c, async (stream) => {
@@ -207,6 +260,7 @@ export function changeRoutes(
       });
       stream.onAbort(() => resolveDone());
       const unregister = ctx.changeStreams.add(() => resolveDone());
+      feed.onEnd(() => resolveDone());
 
       const gate = new FrameGate(maxPendingFrames, () => resolveDone());
       /** Returns false once the gate has tripped — this connection is closing. */
@@ -234,7 +288,8 @@ export function changeRoutes(
           gate.send(() => stream.write(': keepalive\n\n'));
         }, keepaliveMs);
 
-        // A revoked or expired token must stop delivering. The owner's
+        // A revoked or expired token, or a chain that no longer holds, must
+        // stop delivering. The owner's
         // static bearer token never expires (authMiddleware compares it
         // directly, not via the token store), so only a minted session needs
         // re-checking; an anonymous connection has no token to revoke.
@@ -243,16 +298,17 @@ export function changeRoutes(
         sessionCheck =
           auth && !isOwnerToken && bearerToken
             ? setInterval(() => {
-                void ctx.tokens.lookupToken(bearerToken).then(
-                  (session) => {
-                    if (!session) resolveDone();
-                  },
-                  // The token store is unreachable. Closing is the honest
-                  // answer — the client reconnects and re-authenticates
-                  // through the path that already handles a 401 — and it
-                  // keeps a rejection here from going unhandled.
-                  () => resolveDone(),
-                );
+                void ctx.tokens
+                  .lookupToken(bearerToken)
+                  .then(async (session) => {
+                    if (!session) return resolveDone();
+                    await assertSessionHolds(ctx.stack, session);
+                  })
+                  // A refused chain, or a store that can't answer. Closing is
+                  // the honest answer — the client reconnects through the path
+                  // that already handles a 401 — and it keeps a rejection
+                  // here from going unhandled.
+                  .catch(() => resolveDone());
               }, sessionCheckMs)
             : undefined;
 

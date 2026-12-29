@@ -12,7 +12,7 @@ import {
   TASK,
   defineCommonsTypes,
 } from '@haverstack/commons';
-import { Stack } from '@haverstack/core';
+import type { Stack } from '@haverstack/core';
 import type { StackTokenStore } from '@haverstack/core/wire';
 import type { Logger } from 'pino';
 import type { Config } from './config.js';
@@ -20,6 +20,7 @@ import { AuthNonceStore, defaultNonceStorePath } from './lib/nonceStore.js';
 import { InstallRequestStore, defaultInstallRequestStorePath } from './lib/installRequestStore.js';
 import { QueryWorkerPool } from './lib/queryWorker/pool.js';
 import { ChangeStreamRegistry } from './lib/changeStreams.js';
+import { openStack } from './lib/delegation.js';
 
 export type StackContext = {
   adapter: LocalAdapter;
@@ -69,7 +70,7 @@ export async function initStack(config: Config, logger: Logger): Promise<StackCo
     );
   }
 
-  const stack = await Stack.open(
+  const stack = await openStack(
     adapter,
     config.ownerName
       ? { ownerProfile: { name: config.ownerName, handle: config.ownerHandle ?? undefined } }

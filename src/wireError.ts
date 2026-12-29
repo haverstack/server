@@ -6,10 +6,8 @@ import type { AppEnv } from './types.js';
  * `{ error: { code, message } }` responses for failures outside the core
  * `StackError` taxonomy — thrown core errors instead flow through
  * `errorMiddleware` via `serializeError()`. `code` is a server-local
- * extension for these (not `WireErrorCode`): `unauthorized` for a missing
- * or invalid bearer token has no core class, per
- * docs/spec/wire-format.md § Error responses ("no verified DID behind the
- * request at all" predates any Stack operation).
+ * extension for these (not `WireErrorCode`). A 401 refusing a session
+ * has no body and doesn't come through here.
  */
 export function wireError(
   c: Context<AppEnv>,

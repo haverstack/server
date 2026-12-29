@@ -1,4 +1,3 @@
-import { Hono } from 'hono';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   buildTestApp,
@@ -7,36 +6,14 @@ import {
   testConfig,
   tempDbPath,
   TEST_TOKEN,
-  logger,
   type TestApp,
   familyOf,
+  testChangesApp,
 } from '../setup.js';
-import { changeRoutes, type ChangeRouteOptions } from '../../src/routes/changes.js';
-import { authMiddleware } from '../../src/middleware/auth.js';
-import { errorMiddleware } from '../../src/middleware/errors.js';
 import { openChangeFeed } from '../changeFeedClient.js';
-import type { StackContext } from '../../src/stack.js';
-import type { Config } from '../../src/config.js';
-import type { AppEnv } from '../../src/types.js';
 
 const NOTE_TYPE = 'com.example/note@1';
 const CONTRIBUTOR_ID = 'entity-contributor-789';
-
-/**
- * changeRoutes() alone doesn't run authMiddleware or answer errors — both
- * are wired up by createApp(), which these tests bypass so they can pass ChangeRouteOptions
- * (keepaliveMs, sessionCheckMs, maxPendingFrames) that createApp() has no
- * way to thread through. Without it, c.get('auth') would stay undefined
- * for every request here regardless of the header sent, silently falling
- * back to the anonymous view.
- */
-function testChangesApp(ctx: StackContext, config: Config, opts: ChangeRouteOptions = {}) {
-  const app = new Hono<AppEnv>();
-  app.onError(errorMiddleware(logger, ctx.stack));
-  app.use(authMiddleware(config.ownerToken, ctx));
-  app.route('/', changeRoutes(ctx, config, logger, opts));
-  return app;
-}
 
 describe('GET /changes', () => {
   let t: TestApp;

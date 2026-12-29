@@ -1,15 +1,22 @@
 import type { ErrorHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Logger } from 'pino';
-import { StackPermissionError, StackNotFoundError, type Stack } from '@haverstack/core';
+import {
+  DelegationRefusedError,
+  StackPermissionError,
+  StackNotFoundError,
+  type Stack,
+} from '@haverstack/core';
 import type { AppEnv } from '../types.js';
 import { serializeError } from '@haverstack/wire-types';
+import { unauthorized } from './auth.js';
 
 /**
  * Central error handler. `serializeError()` covers every core `StackError`
  * (thrown directly by routes or surfaced from `Stack`/`ScopedStack`) with
- * the wire-format's typed `{ error: { code, message } }` body. Anything
- * else is an unanticipated bug: log it and return a bodyless 500 rather
+ * the wire-format's typed `{ error: { code, message } }` body. A refused
+ * delegation chain has no code and refuses the session, so it is the
+ * bodyless 401. Anything else is an unanticipated bug: log it and return a bodyless 500 rather
  * than guessing at a taxonomy it doesn't belong to.
  *
  * `stack` is the unscoped root Stack, used only to probe existence for the
@@ -18,11 +25,24 @@ import { serializeError } from '@haverstack/wire-types';
  */
 export function errorMiddleware(logger: Logger, stack: Stack): ErrorHandler<AppEnv> {
   return async (err, c) => {
+    if (err instanceof DelegationRefusedError) {
+      const auth = c.get('auth');
+      logger.warn(
+        {
+          requestId: c.get('requestId'),
+          principalId: auth?.principalId,
+          subjectId: auth?.subjectId,
+          reason: err.message,
+        },
+        'Refused a delegated session',
+      );
+      return unauthorized(c);
+    }
     const wire = serializeError(err);
     if (wire) {
       // A denial with a resolved auth is a verified DID that lacked the
       // grant, which docs/spec/identity.md asks be logged. Anonymous
-      // denials are bodyless 401s from wireError() and never reach here.
+      // 401s are refusals of the session, not denials, and never reach here.
       const auth = c.get('auth');
       // Unset when the failure came from authMiddleware itself.
       const scope = c.get('scope') as AppEnv['Variables']['scope'] | undefined;

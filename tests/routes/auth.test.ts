@@ -423,7 +423,7 @@ describe('invalid bearer credentials', () => {
   it('rejects an unknown token on an optional-auth route with 401, not an anonymous 200', async () => {
     const { status, data } = await req(t.app, 'GET', '/records', { token: 'not-a-real-token' });
     expect(status).toBe(401);
-    expect((data as { error: { code: string } }).error.code).toBe('unauthorized');
+    expect(data).toBe('');
   });
 
   it('rejects an expired token on an optional-auth route with 401', async () => {
