@@ -22,6 +22,7 @@ port.on('message', (req: QueryRequest) => {
   port.postMessage({
     id: req.id,
     ok: true,
-    result: { records: [], cursor: null },
+    // The owner it was dispatched with, where a test can read it.
+    result: { records: [], cursor: req.ownerEntityId },
   } satisfies QueryResponse);
 });

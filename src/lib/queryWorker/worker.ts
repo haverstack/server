@@ -13,10 +13,14 @@
  * search blocks only this worker — the main thread stays free to accept
  * and answer other requests, and can terminate this worker outright if
  * the query outlives its deadline (see pool.ts).
+ *
+ * The owner of the stack can change under a running worker (a succession,
+ * written by the main thread). Each request names the current owner, and a
+ * worker whose stack disagrees reopens before answering.
  */
 import { parentPort, workerData } from 'node:worker_threads';
 import { LocalAdapter } from '@haverstack/adapter-local';
-import { DelegationRefusedError } from '@haverstack/core';
+import { DelegationRefusedError, StackTimeoutError, type Stack } from '@haverstack/core';
 import { serializeError } from '@haverstack/wire-types';
 import type { QueryRequest, QueryResponse, QueryWorkerInit } from './protocol.js';
 import { scopeForSession } from '../scope.js';
@@ -32,12 +36,31 @@ const init = workerData as QueryWorkerInit;
 // opened it, and seeded system types, before any worker is spawned (see
 // pool.ts). open()'s default `create: 'never'` reflects that: there is no
 // first-run path to handle here.
-const adapter = await LocalAdapter.open({ path: init.dbPath });
-const stack = await openStack(adapter);
+const open = async () => openStack(await LocalAdapter.open({ path: init.dbPath }));
+
+/** Null between closing a stale stack and opening its replacement. */
+let current: Stack | null = await open();
+
+async function stackOwnedBy(ownerEntityId: string): Promise<Stack> {
+  if (current && current.ownerEntityId !== ownerEntityId) {
+    const stale = current;
+    current = null;
+    // Closed before reopening: closing any adapter removes the process's
+    // storage lock file, and opening writes it again.
+    await stale.close();
+  }
+  current ??= await open();
+  if (current.ownerEntityId !== ownerEntityId) {
+    // Retryable: the next dispatch names the owner as it stands then.
+    throw new StackTimeoutError('The stack owner changed while this query was being dispatched');
+  }
+  return current;
+}
 
 parentPort.on('message', async (req: QueryRequest) => {
   const port = parentPort!;
   try {
+    const stack = await stackOwnedBy(req.ownerEntityId);
     const scoped = scopeForSession(stack, req.session);
     const result = await scoped.query(req.query);
     port.postMessage({ id: req.id, ok: true, result } satisfies QueryResponse);

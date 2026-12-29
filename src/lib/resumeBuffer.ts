@@ -130,6 +130,11 @@ export type ResumeBufferKeyParts = {
   /** Both null for an anonymous connection. */
   principalId: string | null;
   subjectId: string | null;
+  /**
+   * The stack's owner. A subscription's `includeUnlisted` is allowed or
+   * refused when it opens, so a change of owner must not reuse its buffer.
+   */
+  ownerEntityId: string;
   /** The chain a delegated session carries; absent otherwise. */
   delegationChain?: Uint8Array[];
   filter: ChangeFilter;
@@ -173,6 +178,7 @@ export function resumeBufferKey(parts: ResumeBufferKeyParts): string {
   return JSON.stringify({
     principalId: parts.principalId,
     subjectId: parts.subjectId,
+    ownerEntityId: parts.ownerEntityId,
     // What a session may hear depends on its chain, not only on who it is.
     ...(parts.delegationChain !== undefined && {
       delegationChain: parts.delegationChain.map((link) => base64urlEncode(link)),
@@ -202,7 +208,7 @@ export type ResumeBufferRegistryOptions = {
 };
 
 /**
- * Owns every live resume buffer, keyed by (session, filter, includeRecords).
+ * Owns every live resume buffer, keyed by (session, owner, filter, includeRecords).
  * A buffer's underlying `ScopedStack.subscribe()` is opened once, when the
  * buffer is first minted, and kept open — including across a gap with zero
  * live connections — until the buffer itself is evicted.

@@ -5,7 +5,6 @@ import type { AppEnv } from '../types.js';
 import type { StackContext } from '../stack.js';
 import { assertSessionHolds } from '../lib/delegation.js';
 import { scopeForSession } from '../lib/scope.js';
-import type { RequestScope } from '../lib/scope.js';
 import type { TokenSession } from '@haverstack/core/wire';
 
 /**
@@ -29,7 +28,6 @@ export const unauthorized = (c: Context<AppEnv>) => c.body(null, 401);
 
 export function authMiddleware(ownerToken: string, ctx: StackContext): MiddlewareHandler<AppEnv> {
   const { stack } = ctx;
-  const ownerEntityId = stack.ownerEntityId;
 
   return async (c, next) => {
     const header = c.req.header('Authorization');
@@ -42,6 +40,8 @@ export function authMiddleware(ownerToken: string, ctx: StackContext): Middlewar
     } else {
       const token = header.slice(7);
       if (safeCompare(token, ownerToken)) {
+        // Read per request: a succession changes the owner while the server runs.
+        const { ownerEntityId } = stack;
         c.set('auth', { principalId: ownerEntityId, subjectId: ownerEntityId });
       } else {
         const session = await ctx.tokens.lookupToken(token);
@@ -62,12 +62,12 @@ export function authMiddleware(ownerToken: string, ctx: StackContext): Middlewar
  * authentication.
  */
 function sessionGate(
-  check?: (scope: RequestScope, session: TokenSession) => Promise<void>,
+  check?: (c: Context<AppEnv>, session: TokenSession) => Promise<void>,
 ): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const session = c.get('auth');
     if (!session) return unauthorized(c);
-    await check?.(c.get('scope'), session);
+    await check?.(c, session);
     await next();
   };
 }
@@ -86,9 +86,12 @@ export function requireAuth(): MiddlewareHandler<AppEnv> {
  * See docs/spec/access-control.md § Serving requests.
  */
 export function requireOwner(stack: Stack): MiddlewareHandler<AppEnv> {
-  return sessionGate(async (scope, session) => {
-    // First, since ownerActingAlone says nothing about a chain.
+  return sessionGate(async (c, session) => {
+    // The body first: the owner can change while a slow one is arriving, and
+    // the handler must not act on an answer older than that.
+    await c.req.arrayBuffer();
+    // Before ownerActingAlone, which says nothing about a chain.
     await assertSessionHolds(stack, session);
-    if (!scope.ownerActingAlone) throw new StackPermissionError('Owner access required');
+    if (!c.get('scope').ownerActingAlone) throw new StackPermissionError('Owner access required');
   });
 }

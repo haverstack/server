@@ -69,6 +69,7 @@ export async function createTestContext(
   const installRequests = InstallRequestStore.open(defaultInstallRequestStorePath(dbPath));
   const queryWorker = new QueryWorkerPool({
     init: { dbPath },
+    ownerEntityId: () => stack.ownerEntityId,
     poolSize: 1,
     queueLimit: 64,
     logger,

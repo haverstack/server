@@ -110,6 +110,7 @@ export async function initStack(config: Config, logger: Logger): Promise<StackCo
   // seeding makes the race survivable rather than worth running.
   const queryWorker = new QueryWorkerPool({
     init: { dbPath: config.dbPath },
+    ownerEntityId: () => stack.ownerEntityId,
     poolSize: config.queryWorkerPoolSize,
     queueLimit: config.queryQueueLimit,
     logger,
