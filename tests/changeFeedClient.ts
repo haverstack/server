@@ -87,6 +87,8 @@ export type ChangeFeedConnection = {
   frames: DecodedFrame[];
   /** Resolves with the first `count` frames once they've arrived, or rejects after timeoutMs. */
   waitForFrames(count: number, timeoutMs?: number): Promise<DecodedFrame[]>;
+  /** Resolves once the server ends the stream, or the connection is closed. */
+  ended: Promise<void>;
   /** Cancels the underlying reader and stops decoding. */
   close(): Promise<void>;
 };
@@ -152,5 +154,5 @@ export async function openChangeFeed(
     await pump;
   }
 
-  return { status: res.status, frames, waitForFrames, close };
+  return { status: res.status, frames, waitForFrames, ended: pump, close };
 }

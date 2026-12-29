@@ -13,8 +13,13 @@
  * about changes made while nobody was listening. Depth-bounded on top of
  * that: a session that stays away long enough to overflow the ring gets
  * `overflow` rather than a silently incomplete replay.
+ *
+ * A buffer whose subscription fails, a refused delegation included, is
+ * ended and dropped: nothing feeds it any longer, so reusing it would
+ * answer `ready` and then stay silent.
  */
 import type { ChangeFilter, RecordChange, Unsubscribe } from '@haverstack/core';
+import { base64urlEncode } from '@haverstack/core/wire';
 import { serializeChange } from '@haverstack/wire-types';
 import type { WireRecordChange } from '@haverstack/wire-types';
 import { encodeCursor } from './resumeCursor.js';
@@ -41,6 +46,8 @@ export class ResumeBuffer {
   private currentN = 0;
   private evictedUpTo = 0;
   private readonly listeners = new Set<(entry: ResumeEntry) => void>();
+  private readonly endListeners = new Set<() => void>();
+  private isEnded = false;
 
   /** Connections currently holding this buffer open. Registry-managed. */
   liveCount = 0;
@@ -48,6 +55,27 @@ export class ResumeBuffer {
   disconnectedAt: number | null = null;
 
   constructor(private readonly depth: number) {}
+
+  /** True once nothing feeds this buffer any longer. */
+  get ended(): boolean {
+    return this.isEnded;
+  }
+
+  end(): void {
+    if (this.isEnded) return;
+    this.isEnded = true;
+    for (const listener of this.endListeners) listener();
+    this.endListeners.clear();
+  }
+
+  /** Call `listener` once the buffer ends, at once if it has. Returns the detach function. */
+  onEnd(listener: () => void): () => void {
+    if (this.isEnded) listener();
+    else this.endListeners.add(listener);
+    return () => {
+      this.endListeners.delete(listener);
+    };
+  }
 
   /** The cursor naming this buffer's current position — what `ready` reports. */
   headCursor(): string {
@@ -102,6 +130,8 @@ export type ResumeBufferKeyParts = {
   /** Both null for an anonymous connection. */
   principalId: string | null;
   subjectId: string | null;
+  /** The chain a delegated session carries; absent otherwise. */
+  delegationChain?: Uint8Array[];
   filter: ChangeFilter;
   includeRecords: boolean;
 };
@@ -143,6 +173,10 @@ export function resumeBufferKey(parts: ResumeBufferKeyParts): string {
   return JSON.stringify({
     principalId: parts.principalId,
     subjectId: parts.subjectId,
+    // What a session may hear depends on its chain, not only on who it is.
+    ...(parts.delegationChain !== undefined && {
+      delegationChain: parts.delegationChain.map((link) => base64urlEncode(link)),
+    }),
     includeRecords: parts.includeRecords,
     // Absent and `false` both exclude unlisted records, so they key alike.
     includeUnlisted: filter.includeUnlisted === true,
@@ -191,7 +225,8 @@ export class ResumeBufferRegistry {
   /**
    * Get this key's buffer, creating one and opening its scoped subscription
    * if none is currently retained. `subscribeToStack` is called at most
-   * once per buffer instance.
+   * once per buffer instance, and calls `onFailure` when the subscription
+   * can no longer be trusted to feed it.
    *
    * A failed subscription registers nothing: the next connection on this
    * key retries it. Registering a buffer that nothing is feeding would
@@ -201,7 +236,10 @@ export class ResumeBufferRegistry {
    */
   async acquire(
     key: string,
-    subscribeToStack: (onChange: (change: RecordChange) => void) => Promise<Unsubscribe>,
+    subscribeToStack: (
+      onChange: (change: RecordChange) => void,
+      onFailure: () => void,
+    ) => Promise<Unsubscribe>,
   ): Promise<ResumeBuffer> {
     const existing = this.buffers.get(key);
     if (existing) {
@@ -223,11 +261,18 @@ export class ResumeBufferRegistry {
       // Awaited before either map is touched — the handler closes over
       // `buffer`, so anything the stack emits while this is in flight is
       // already being recorded by the time the buffer becomes reachable.
-      const unsubscribe = await subscribeToStack((change) => {
-        buffer.append(change);
-      });
-      this.buffers.set(key, buffer);
-      this.unsubscribes.set(key, unsubscribe);
+      const unsubscribe = await subscribeToStack(
+        (change) => {
+          buffer.append(change);
+        },
+        () => this.discard(key, buffer),
+      );
+      if (buffer.ended) {
+        unsubscribe();
+      } else {
+        this.buffers.set(key, buffer);
+        this.unsubscribes.set(key, unsubscribe);
+      }
       return buffer;
     })();
     this.acquiring.set(key, attempt);
@@ -241,10 +286,10 @@ export class ResumeBufferRegistry {
     }
   }
 
-  /** Detach one connection from this key's buffer, starting its retention countdown once none remain. */
-  release(key: string): void {
-    const buffer = this.buffers.get(key);
-    if (!buffer) return;
+  /** Detach one connection from its buffer, starting the retention countdown once none remain. */
+  release(key: string, buffer: ResumeBuffer): void {
+    // A discarded buffer may have a successor under the same key.
+    if (this.buffers.get(key) !== buffer) return;
     buffer.liveCount = Math.max(0, buffer.liveCount - 1);
     if (buffer.liveCount > 0) return;
     buffer.disconnectedAt = Date.now();
@@ -264,6 +309,18 @@ export class ResumeBufferRegistry {
   private evict(key: string, buffer: ResumeBuffer): void {
     if (this.buffers.get(key) !== buffer) return; // already replaced
     if (buffer.liveCount > 0) return; // reacquired since the timer was set
+    this.remove(key);
+  }
+
+  /** End a buffer whose subscription failed, so no later connection reuses it. */
+  private discard(key: string, buffer: ResumeBuffer): void {
+    buffer.end();
+    if (this.buffers.get(key) !== buffer) return;
+    this.cancelEviction(key);
+    this.remove(key);
+  }
+
+  private remove(key: string): void {
     this.buffers.delete(key);
     this.evictionTimers.delete(key);
     this.unsubscribes.get(key)?.();

@@ -6,6 +6,7 @@
  * StackError needs the same wire encoding used at the HTTP boundary
  * (serializeError/deserializeError from @haverstack/wire-types) since a
  * custom Error subclass doesn't survive structured clone as itself.
+ * DelegationRefusedError has no wire encoding, so it crosses as a flag.
  */
 import type { StackQuery, QueryResult } from '@haverstack/core';
 import type { TokenSession } from '@haverstack/core/wire';
@@ -35,6 +36,8 @@ export type QueryResponse =
       ok: false;
       /** Set when the failure is a StackError with a wire mapping; reconstructed via deserializeError(). */
       wire: { status: number; body: WireError } | null;
-      /** Always set, for logging — the only signal left when `wire` is null (an unanticipated bug). */
+      /** Set when the session's chain was refused; rebuilt as DelegationRefusedError. */
+      delegationRefused?: boolean;
+      /** Always set, for logging — the only signal left for an unanticipated bug. */
       message: string;
     };

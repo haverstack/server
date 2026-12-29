@@ -16,7 +16,6 @@ import { mkdirSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { serve } from '@hono/node-server';
 import { LocalAdapter, NativeTokenStore, defaultTokenStorePath } from '@haverstack/adapter-local';
-import { Stack } from '@haverstack/core';
 import { newStoreSeed } from '@haverstack/core/adapter';
 import type { StoreSeed } from '@haverstack/core/adapter';
 import { authOriginFromUrl } from '@haverstack/core/wire';
@@ -28,6 +27,7 @@ import { AuthNonceStore, defaultNonceStorePath } from './lib/nonceStore.js';
 import { InstallRequestStore, defaultInstallRequestStorePath } from './lib/installRequestStore.js';
 import { QueryWorkerPool } from './lib/queryWorker/pool.js';
 import { ChangeStreamRegistry } from './lib/changeStreams.js';
+import { openStack } from './lib/delegation.js';
 import type { Config } from './config.js';
 import type { StackContext } from './stack.js';
 
@@ -63,7 +63,7 @@ export async function createTestContext(
   seed: StoreSeed = newStoreSeed({ ownerEntityId: TEST_ENTITY_ID }),
 ): Promise<StackContext> {
   const adapter = await LocalAdapter.open({ path: dbPath, seed });
-  const stack = await Stack.open(adapter);
+  const stack = await openStack(adapter);
   const tokens = await NativeTokenStore.open({ path: defaultTokenStorePath(dbPath) });
   const nonces = AuthNonceStore.open(defaultNonceStorePath(dbPath));
   const installRequests = InstallRequestStore.open(defaultInstallRequestStorePath(dbPath));

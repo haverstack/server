@@ -42,10 +42,16 @@
 import { Worker } from 'node:worker_threads';
 import type { StackQuery, QueryResult } from '@haverstack/core';
 import type { TokenSession } from '@haverstack/core/wire';
-import { StackTimeoutError } from '@haverstack/core';
+import { DelegationRefusedError, StackTimeoutError } from '@haverstack/core';
 import { deserializeError } from '@haverstack/wire-types';
 import type { Logger } from 'pino';
 import type { QueryRequest, QueryResponse, QueryWorkerInit } from './protocol.js';
+
+/** The error a worker's failure reply stands for — see protocol.ts. */
+function errorFrom(msg: Extract<QueryResponse, { ok: false }>): Error {
+  if (msg.delegationRefused) return new DelegationRefusedError(msg.message);
+  return msg.wire ? deserializeError(msg.wire.body) : new Error(msg.message);
+}
 
 // import.meta.url ends in .ts under tsx (dev) and vitest (test), and in
 // .js once tsc has compiled this file into dist/ — so which worker file
@@ -161,7 +167,7 @@ export class QueryWorkerPool {
       this.pending.delete(msg.id);
       if (pending.timer) clearTimeout(pending.timer);
       if (msg.ok) pending.resolve(msg.result);
-      else pending.reject(msg.wire ? deserializeError(msg.wire.body) : new Error(msg.message));
+      else pending.reject(errorFrom(msg));
     }
     this.drainWaiting(slot);
   }

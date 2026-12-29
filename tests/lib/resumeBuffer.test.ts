@@ -99,10 +99,17 @@ describe('resumeBufferKey', () => {
     expect(a).toBe(b);
   });
 
-  it('differs across sessions, filters, the includeRecords choice, or includeUnlisted', () => {
+  it('differs across sessions, chains, filters, includeRecords, or includeUnlisted', () => {
     const base = { filter: {}, includeRecords: false };
     const anon = resumeBufferKey({ principalId: null, subjectId: null, ...base });
     const authed = resumeBufferKey({ principalId: 'p1', subjectId: 's1', ...base });
+    const chained = (link: number) =>
+      resumeBufferKey({
+        principalId: 'p1',
+        subjectId: 's1',
+        delegationChain: [new Uint8Array([link])],
+        ...base,
+      });
     const filtered = resumeBufferKey({
       principalId: null,
       subjectId: null,
@@ -122,8 +129,16 @@ describe('resumeBufferKey', () => {
       filter: { includeUnlisted: true },
     });
 
-    const keys = new Set([anon, authed, filtered, withRecords, withUnlisted]);
-    expect(keys.size).toBe(5);
+    const keys = new Set([
+      anon,
+      authed,
+      chained(1),
+      chained(2),
+      filtered,
+      withRecords,
+      withUnlisted,
+    ]);
+    expect(keys.size).toBe(7);
   });
 
   // A buffer opens one subscription carrying the filter of whichever
@@ -234,7 +249,7 @@ describe('ResumeBufferRegistry', () => {
     const registry = new ResumeBufferRegistry({ depth: 10, retentionMs: 10_000 });
     const subscribe = subscribeStub();
     const first = await registry.acquire('key', subscribe);
-    registry.release('key');
+    registry.release('key', first);
     const second = await registry.acquire('key', subscribe);
 
     expect(second).toBe(first);
@@ -249,7 +264,7 @@ describe('ResumeBufferRegistry', () => {
       const subscribe = subscribeStub(unsubscribe);
 
       const first = await registry.acquire('key', subscribe);
-      registry.release('key');
+      registry.release('key', first);
       await vi.advanceTimersByTimeAsync(1001);
 
       expect(unsubscribe).toHaveBeenCalledTimes(1);
@@ -269,9 +284,9 @@ describe('ResumeBufferRegistry', () => {
       const registry = new ResumeBufferRegistry({ depth: 10, retentionMs: 1000 });
       const subscribe = subscribeStub(unsubscribe);
 
-      await registry.acquire('key', subscribe); // liveCount 1
+      const buffer = await registry.acquire('key', subscribe); // liveCount 1
       await registry.acquire('key', subscribe); // liveCount 2
-      registry.release('key'); // liveCount 1 — still live
+      registry.release('key', buffer); // liveCount 1 — still live
       await vi.advanceTimersByTimeAsync(2000);
 
       expect(unsubscribe).not.toHaveBeenCalled();
@@ -312,8 +327,31 @@ describe('ResumeBufferRegistry', () => {
     expect(buffer.liveCount).toBe(1);
 
     // And the retried buffer is genuinely fed and genuinely releasable.
-    registry.release('k');
+    registry.release('k', buffer);
     expect(buffer.liveCount).toBe(0);
+  });
+
+  it('never reuses a buffer whose subscription failed after it opened', async () => {
+    const registry = new ResumeBufferRegistry({ depth: 10, retentionMs: 10_000 });
+    const unsubscribe = vi.fn();
+    let fail = () => {};
+    const first = await registry.acquire('k', async (_onChange, onFailure) => {
+      fail = onFailure;
+      return unsubscribe;
+    });
+    const ended = vi.fn();
+    first.onEnd(ended);
+
+    fail();
+
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    const second = await registry.acquire('k', subscribeStub());
+    expect(second).not.toBe(first);
+
+    // The ended buffer's connections release it without touching the successor.
+    registry.release('k', first);
+    expect(second.liveCount).toBe(1);
   });
 
   it('opens one subscription for two acquires that race on the same key', async () => {

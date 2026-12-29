@@ -1,11 +1,12 @@
 import { timingSafeEqual } from 'node:crypto';
 import type { Context, MiddlewareHandler } from 'hono';
-import { StackPermissionError } from '@haverstack/core';
+import { StackPermissionError, type Stack } from '@haverstack/core';
 import type { AppEnv } from '../types.js';
 import type { StackContext } from '../stack.js';
-import { wireError } from '../wireError.js';
+import { assertSessionHolds } from '../lib/delegation.js';
 import { scopeForSession } from '../lib/scope.js';
 import type { RequestScope } from '../lib/scope.js';
+import type { TokenSession } from '@haverstack/core/wire';
 
 /**
  * Constant-time string equality, for comparing a presented credential
@@ -19,9 +20,12 @@ export function safeCompare(a: string, b: string): boolean {
   return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
 
-/** The one 401 this server answers, for a missing or unusable credential. */
-export const unauthorized = (c: Context<AppEnv>) =>
-  wireError(c, 401, 'unauthorized', 'Missing or invalid bearer token');
+/**
+ * The 401 that refuses a session: a missing or unusable credential, or a
+ * delegation chain that no longer holds. Bodyless on every endpoint, per
+ * docs/spec/wire-format.md § The taxonomy root.
+ */
+export const unauthorized = (c: Context<AppEnv>) => c.body(null, 401);
 
 export function authMiddleware(ownerToken: string, ctx: StackContext): MiddlewareHandler<AppEnv> {
   const { stack } = ctx;
@@ -57,10 +61,13 @@ export function authMiddleware(ownerToken: string, ctx: StackContext): Middlewar
  * any, of the session's scope. The one place this server refuses on
  * authentication.
  */
-function sessionGate(check?: (scope: RequestScope) => void): MiddlewareHandler<AppEnv> {
+function sessionGate(
+  check?: (scope: RequestScope, session: TokenSession) => Promise<void>,
+): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
-    if (!c.get('auth')) return unauthorized(c);
-    check?.(c.get('scope'));
+    const session = c.get('auth');
+    if (!session) return unauthorized(c);
+    await check?.(c.get('scope'), session);
     await next();
   };
 }
@@ -78,8 +85,10 @@ export function requireAuth(): MiddlewareHandler<AppEnv> {
  * that serve a StackClient verb leave the refusal to ScopedStack.
  * See docs/spec/access-control.md § Serving requests.
  */
-export function requireOwner(): MiddlewareHandler<AppEnv> {
-  return sessionGate((scope) => {
+export function requireOwner(stack: Stack): MiddlewareHandler<AppEnv> {
+  return sessionGate(async (scope, session) => {
+    // First, since ownerActingAlone says nothing about a chain.
+    await assertSessionHolds(stack, session);
     if (!scope.ownerActingAlone) throw new StackPermissionError('Owner access required');
   });
 }

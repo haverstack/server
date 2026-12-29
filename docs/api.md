@@ -4,11 +4,11 @@ All routes are prefixed by the base URL. Requests are authenticated with a `Bear
 
 A query param or JSON body key an endpoint doesn't define is refused with `400` rather than ignored, and a boolean param takes only `true` or `false`.
 
-**Authentication is this server's; permission is core's.** A route that needs a session answers `401` without one. Every request is then served through the session's `ScopedStack`, whose refusals are the `403`s and `404`s below.
+**Authentication is this server's; permission is core's.** A route that needs a session answers `401` without one. A `401` that refuses the session — a missing or invalid bearer token, or a [delegation chain](#signed-delegations) that no longer holds — has no body, on every endpoint. Every request is then served through the session's `ScopedStack`, whose refusals are the `403`s and `404`s below.
 
 - **A body is validated before permission is decided**, so a malformed one is `400` or `422` whoever sends it.
 - **`GET /changes` subscribes before its stream opens**, so a refused subscription is an ordinary error response.
-- **This server's own surfaces are the one exception**: token management and the owner's review of install requests. No `StackClient` verb serves them, so they ask core whether the session is the owner acting alone, and refuse before reading a body.
+- **This server's own surfaces are the one exception**: token management and the owner's review of install requests. No `StackClient` verb serves them, so they ask core whether the session is the owner acting alone, and refuse before reading a body. A delegated session whose chain no longer holds gets the `401` there too.
 
 ## Discovery
 
@@ -69,7 +69,7 @@ POST /auth/token       { "did": "...", "nonce": "...", "signature": "..." }
 
 `POST /auth/token` never delegates: `principalId` and `subjectId` in the response are always equal, since proving key possession proves the principal and says nothing about whom that key may act for. A delegated token is only ever asserted by the owner out of band, via `POST /tokens`' `subjectId`.
 
-Signed delegations are not accepted: a request carrying a well-formed `delegationChain` is answered `401` `invalid_delegation` and issues no token, and it spends the nonce it names. A `delegationChain` that is not a non-empty array of base64url strings is `422`. Discovery advertises no `auth.delegations`.
+The handshake does not accept signed delegations: a request carrying a well-formed `delegationChain` is answered `401` `invalid_delegation` and issues no token, and it spends the nonce it names. A `delegationChain` that is not a non-empty array of base64url strings is `422`. Discovery advertises no `auth.delegations`.
 
 A nonce is single-use, bound to the DID it was issued for, and expires per the `expiresAt` `POST /auth/challenge` returns (5 minutes). Redeeming it — successfully or not — spends it; a second redemption of the same nonce always fails. A redemption naming a _different_ DID than the nonce was issued to spends nothing, so a third party who learns a nonce cannot burn it out from under its holder.
 
@@ -89,7 +89,7 @@ Auth failures use their own vocabulary, deliberately outside the `WireErrorCode`
 | `invalid_signature`  | 401    | Does not verify against the payload                   | No        |
 | `invalid_delegation` | 401    | The request carries a `delegationChain`               | No        |
 
-The retryable column is why these carry a `code` at all rather than being bodyless 401s like other auth failures on this server: a stale or unknown nonce means re-run the handshake once from `POST /auth/challenge`; a rejected signature will be rejected identically forever, so a client that retried it would loop. `unknown_nonce` deliberately does not distinguish "never issued" from "already spent" from "issued to a different DID" — the three differ only in what an attacker would learn.
+The retryable column is why these carry a `code` at all rather than being bodyless 401s, as a refused session is: a stale or unknown nonce means re-run the handshake once from `POST /auth/challenge`; a rejected signature will be rejected identically forever, so a client that retried it would loop. `unknown_nonce` deliberately does not distinguish "never issued" from "already spent" from "issued to a different DID" — the three differ only in what an attacker would learn.
 
 ## Records
 
@@ -289,7 +289,7 @@ A `POST /records` body may carry `unlistedAt` to create the record already unlis
 
 This server mints resume cursors: `ready` carries the current head as `cursor`, and every `record` frame carries that same value as its SSE `id:`. A reconnect presenting `Last-Event-ID` (or the equivalent `?since=`) resumes from there — receiving exactly the changes it missed, never one it already has — or gets a `reset` frame naming why it can't: `cursor_expired` for a cursor this server no longer recognizes (its buffer aged out, or was minted for different query params — a cursor is self-describing, so a mismatch is detectable rather than silently resumed against the wrong stream), or `overflow` for a recognized buffer that has already dropped what a full resume would need. A cursor outside the base64url alphabet is refused locally as a `400`, before the connection ever opens, rather than answered with a `reset` — it isn't a value this server could ever have minted, so there's nothing to reconcile by resuming from it.
 
-Resume is per-connection state, not global: each distinct (session, filter) pairing gets its own buffer, retained for a bounded time and depth past the last connection using it — long enough for an ordinary reconnect, not indefinitely. A gap resumption can't close is exactly what `reset` exists for; a client's repair is the same either way — reconcile by querying `GET /records` / `POST /records/query`. A `purged` frame in a replayed backlog is never re-checked against current permissions (there is no record left to check, and the mutation-time decision is the only one that will ever exist); every other replayed frame is.
+Resume is per-connection state, not global: each distinct (session, filter) pairing gets its own buffer — sessions holding different [delegation chains](#signed-delegations) never share one — retained for a bounded time and depth past the last connection using it — long enough for an ordinary reconnect, not indefinitely. A gap resumption can't close is exactly what `reset` exists for; a client's repair is the same either way — reconcile by querying `GET /records` / `POST /records/query`. A `purged` frame in a replayed backlog is never re-checked against current permissions (there is no record left to check, and the mutation-time decision is the only one that will ever exist); every other replayed frame is.
 
 Query parameters, all optional and composable: `typeId` (repeatable, exact match as on `GET /records`), `baseId` (repeatable, the whole type family — so a type-version bump never orphans a subscription), `parentId` (`"null"` selects root records, same as `GET /records`), `createdBySubject` / `createdByPrincipal` (repeatable; the record's author, not who made the change), `kind` (repeatable: `created`, `changed`, `removed`, `purged`), `include=record` (attach the record as of the change; ignored for `kind=purged`), `includeUnlisted` (owner-only — see [Unlisted](#unlisted)). Filtering is exact, not advisory — a filtered connection never receives a frame it did not match, and an unrecognized `kind` or `include` value is a `400`. A `parentId` filter is the one place where matching and frame contents come apart, and a subscriber that reads the two as the same thing will misroute a move:
 
@@ -301,7 +301,7 @@ A `purged` frame — from a purge — carries none of `record`, `parentId`, or t
 
 A record this connection may not read produces no frame at all — not an empty or redacted one — the same reasoning that keeps a count of the whole match off the query envelope: the existence of a change is itself a disclosure.
 
-`: keepalive` comment lines go out on an otherwise-idle connection periodically, same as any SSE comment — a conforming client ignores them. A connection whose bearer token is revoked or expires is closed by the server rather than left delivering on stale authority; a reconnect gets the same `401` every other endpoint already answers with. A connection that falls too far behind (more in-flight frames than it's draining) is also closed rather than queued without bound — a client that can't tell it missed something can't repair it either, so the server disconnects instead of silently dropping a frame.
+`: keepalive` comment lines go out on an otherwise-idle connection periodically, same as any SSE comment — a conforming client ignores them. A connection whose bearer token is revoked or expires, or whose [delegation chain](#signed-delegations) no longer holds, is closed by the server rather than left delivering on stale authority; a reconnect gets the same bodyless `401` every other endpoint answers with, before any stream opens. A resume buffer whose subscription was refused is dropped, so a cursor into it gets `cursor_expired` if the chain holds again. A connection that falls too far behind (more in-flight frames than it's draining) is also closed rather than queued without bound — a client that can't tell it missed something can't repair it either, so the server disconnects instead of silently dropping a frame.
 
 This server is single-process: `GET /changes` reports only writes made through this same process's `Stack`. A second process pointed at the same underlying storage would see nothing from this endpoint — worth knowing before running more than one instance against one stack.
 
@@ -498,3 +498,19 @@ Withdrawal is a soft delete, and only deletion withdraws a grant. `DELETE /recor
 ### Principal and subject
 
 A token names two identities: the **principal**, who authenticated (governs authority — grant lookups, the reshare gate), and the **subject**, who the principal acts for (governs attribution — `record.createdBy.subjectId` on writes, `-own` matching). They're equal unless the token was issued with a distinct `subjectId`. A delegated write stamps both into `createdBy` (and `updatedBy`): `subjectId` is the subject, and `principalId` is present when the two differ. `GET /records` and `POST /records/query` can filter on either via `createdBySubject`/`createdByPrincipal`. Effective authority under delegation is the intersection of both parties' grants — a delegated app can't act beyond what the subject itself also permits.
+
+### Signed delegations
+
+A token may carry a signed delegation: a UCAN chain by which a subject authorizes an app to act for them with their own signature. The server verifies it with `@haverstack/ucan`, for `did:key` identities only, and core checks it on every operation, so expiry and revocation take effect at once. The session reaches what the principal and the subject are both granted, the delegation counting on the principal's side. No endpoint issues a token from a chain, and discovery advertises no `auth.delegations`. See core's [Access control § Signed delegations](https://github.com/haverstack/core/blob/main/docs/spec/access-control.md#signed-delegations).
+
+Once a chain no longer holds — expired, revoked, or otherwise refused by core — every request on its token answers a bodyless `401`.
+
+#### Revoking a delegation
+
+The owner revokes a delegation by writing a `_revocation@1` record naming the CID of any link in its chain. Revoking a link cuts off everything delegated from it. There is no separate endpoint:
+
+```
+POST /records   { "typeId": "_revocation@1", "content": { "cid": "zdpu..." } }
+```
+
+A link's CID is what `issueDelegation()` returns as `cid`, and what `Stack.verifyDelegationChain()` reports in `cids`. Only the owner acting alone can write the record; someone who signed a delegation and wants it withdrawn asks the owner. It takes effect on the next request, and an open `GET /changes` connection closes. To lift a revocation, delete every `_revocation` record naming that CID (`DELETE /records/:id`). See core's [Access control § Revoking a delegation](https://github.com/haverstack/core/blob/main/docs/spec/access-control.md#revoking-a-delegation).

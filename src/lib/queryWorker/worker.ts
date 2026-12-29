@@ -16,10 +16,11 @@
  */
 import { parentPort, workerData } from 'node:worker_threads';
 import { LocalAdapter } from '@haverstack/adapter-local';
-import { Stack } from '@haverstack/core';
+import { DelegationRefusedError } from '@haverstack/core';
 import { serializeError } from '@haverstack/wire-types';
 import type { QueryRequest, QueryResponse, QueryWorkerInit } from './protocol.js';
 import { scopeForSession } from '../scope.js';
+import { openStack } from '../delegation.js';
 
 if (!parentPort) {
   throw new Error('query worker must be run as a worker_thread, not the main thread');
@@ -32,7 +33,7 @@ const init = workerData as QueryWorkerInit;
 // pool.ts). open()'s default `create: 'never'` reflects that: there is no
 // first-run path to handle here.
 const adapter = await LocalAdapter.open({ path: init.dbPath });
-const stack = await Stack.open(adapter);
+const stack = await openStack(adapter);
 
 parentPort.on('message', async (req: QueryRequest) => {
   const port = parentPort!;
@@ -46,6 +47,7 @@ parentPort.on('message', async (req: QueryRequest) => {
       id: req.id,
       ok: false,
       wire,
+      delegationRefused: err instanceof DelegationRefusedError,
       message: err instanceof Error ? err.message : String(err),
     } satisfies QueryResponse);
   }

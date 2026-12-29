@@ -47,13 +47,13 @@ export function installRoutes(ctx: StackContext): Hono<AppEnv> {
     return c.json(body, 202);
   });
 
-  app.get('/requests', knownParams(), requireOwner(), (c) => {
+  app.get('/requests', knownParams(), requireOwner(stack), (c) => {
     return c.json({ requests: installRequests.list().map(serializeRequest) });
   });
 
   // Planned on every read rather than stored, since what a manifest would
   // change depends on the stack as it stands now.
-  app.get('/requests/:id', knownParams(), requireOwner(), async (c) => {
+  app.get('/requests/:id', knownParams(), requireOwner(stack), async (c) => {
     const entry = requestOrNotFound(c.req.param('id'));
     const plan = await stack.planInstall(entry.manifest, { did: entry.did });
     return c.json({ ...serializeRequest(entry), plan: serializePlan(plan) });
@@ -62,7 +62,7 @@ export function installRoutes(ctx: StackContext): Hono<AppEnv> {
   // Applies the manifest the id names, only while it still plans to the
   // fingerprint the owner's review returned; core refuses it otherwise.
   // See docs/spec/apps.md § Plan, then apply.
-  app.post('/requests/:id/approve', knownParams(), requireOwner(), async (c) => {
+  app.post('/requests/:id/approve', knownParams(), requireOwner(stack), async (c) => {
     const entry = requestOrNotFound(c.req.param('id'));
     const { fingerprint } = await readJson<{ fingerprint?: unknown }>(c, ['fingerprint']);
     if (typeof fingerprint !== 'string') {
@@ -74,7 +74,7 @@ export function installRoutes(ctx: StackContext): Hono<AppEnv> {
     return c.json(body);
   });
 
-  app.delete('/requests/:id', knownParams(), requireOwner(), (c) => {
+  app.delete('/requests/:id', knownParams(), requireOwner(stack), (c) => {
     installRequests.remove(requestOrNotFound(c.req.param('id')).id);
     return c.body(null, 204);
   });

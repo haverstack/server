@@ -2,9 +2,13 @@ import { dirname } from 'node:path';
 import { rm } from 'node:fs/promises';
 import { createApp } from '../src/app.js';
 import type { StackContext } from '../src/stack.js';
-import type { Hono } from 'hono';
+import { Hono } from 'hono';
 import type { AppEnv } from '../src/app.js';
 import type { BaseId } from '@haverstack/core';
+import { changeRoutes, type ChangeRouteOptions } from '../src/routes/changes.js';
+import { authMiddleware } from '../src/middleware/auth.js';
+import { errorMiddleware } from '../src/middleware/errors.js';
+import type { Config } from '../src/config.js';
 import {
   TEST_ENTITY_ID,
   TEST_TOKEN,
@@ -95,4 +99,20 @@ export async function req(
 /** The family a versioned TypeId belongs to — what a type-level grant names. */
 export function familyOf(typeId: string): BaseId {
   return typeId.slice(0, typeId.indexOf('@')) as BaseId;
+}
+
+/**
+ * changeRoutes() alone doesn't run authMiddleware or answer errors — both
+ * are wired up by createApp(), which these tests bypass so they can pass ChangeRouteOptions
+ * (keepaliveMs, sessionCheckMs, maxPendingFrames) that createApp() has no
+ * way to thread through. Without it, c.get('auth') would stay undefined
+ * for every request here regardless of the header sent, silently falling
+ * back to the anonymous view.
+ */
+export function testChangesApp(ctx: StackContext, config: Config, opts: ChangeRouteOptions = {}) {
+  const app = new Hono<AppEnv>();
+  app.onError(errorMiddleware(logger, ctx.stack));
+  app.use(authMiddleware(config.ownerToken, ctx));
+  app.route('/', changeRoutes(ctx, config, logger, opts));
+  return app;
 }

@@ -423,7 +423,7 @@ describe('invalid bearer credentials', () => {
   it('rejects an unknown token on an optional-auth route with 401, not an anonymous 200', async () => {
     const { status, data } = await req(t.app, 'GET', '/records', { token: 'not-a-real-token' });
     expect(status).toBe(401);
-    expect((data as { error: { code: string } }).error.code).toBe('unauthorized');
+    expect(data).toBe('');
   });
 
   it('rejects an expired token on an optional-auth route with 401', async () => {
@@ -457,6 +457,12 @@ describe('invalid bearer credentials', () => {
     const { status, data } = await req(t.app, 'GET', '/records');
     expect(status).toBe(200);
     expect((data as { records: unknown[] }).records.length).toBe(1);
+  });
+
+  it('answers a missing token on a requireAuth() route with a bodyless 401', async () => {
+    const { status, data } = await req(t.app, 'GET', '/entity');
+    expect(status).toBe(401);
+    expect(data).toBe('');
   });
 
   it('rejects an unknown token on a requireAuth() route with 401 too', async () => {
