@@ -75,6 +75,9 @@ type Pending = {
   timer: NodeJS.Timeout | null;
 };
 
+/** A request before dispatch, which is when the owner it is answered under is read. */
+type UndispatchedRequest = Omit<QueryRequest, 'ownerEntityId'>;
+
 type Slot = {
   /** Null while the worker is dead and its respawn is pending. */
   worker: Worker | null;
@@ -85,6 +88,8 @@ type Slot = {
 
 export type QueryWorkerPoolOptions = {
   init: QueryWorkerInit;
+  /** The stack's current owner, asked at each dispatch. */
+  ownerEntityId: () => string;
   poolSize: number;
   /** Maximum requests waiting for a slot before the pool sheds load. */
   queueLimit: number;
@@ -101,19 +106,21 @@ export class QueryWorkerPool {
   private readonly slots: Slot[] = [];
   private readonly pending = new Map<number, Pending>();
   /** FIFO of requests waiting for a slot to free up. */
-  private readonly waiting: Array<{ id: number; req: QueryRequest }> = [];
+  private readonly waiting: Array<{ id: number; req: UndispatchedRequest }> = [];
   private nextId = 1;
   private closed = false;
   private consecutiveFailures = 0;
   private lastFailure: Error | null = null;
 
   private readonly init: QueryWorkerInit;
+  private readonly ownerEntityId: () => string;
   private readonly queueLimit: number;
   private readonly logger: Logger;
   private readonly workerUrl: URL;
 
   constructor(opts: QueryWorkerPoolOptions) {
     this.init = opts.init;
+    this.ownerEntityId = opts.ownerEntityId;
     this.queueLimit = opts.queueLimit;
     this.logger = opts.logger;
     this.workerUrl = opts.workerUrl ?? WORKER_URL;
@@ -254,10 +261,11 @@ export class QueryWorkerPool {
   }
 
   /** Hand a request to a worker and start its execution clock — see the module doc. */
-  private startExecution(slot: Slot, id: number, req: QueryRequest, pending: Pending): void {
+  private startExecution(slot: Slot, id: number, req: UndispatchedRequest, pending: Pending): void {
     pending.timer = setTimeout(() => this.onDeadline(id), pending.deadlineMs);
     slot.busyWith = id;
-    slot.worker!.postMessage(req);
+    const dispatched: QueryRequest = { ...req, ownerEntityId: this.ownerEntityId() };
+    slot.worker!.postMessage(dispatched);
   }
 
   private onDeadline(id: number): void {
@@ -295,7 +303,7 @@ export class QueryWorkerPool {
       );
     }
     const id = this.nextId++;
-    const req: QueryRequest = { id, session, query: stackQuery };
+    const req: UndispatchedRequest = { id, session, query: stackQuery };
     return new Promise<QueryResult>((resolve, reject) => {
       const pending: Pending = { resolve, reject, deadlineMs, timer: null };
       this.pending.set(id, pending);

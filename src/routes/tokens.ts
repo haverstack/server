@@ -12,7 +12,6 @@ import type { TokenInfo } from '@haverstack/core/wire';
 export function tokenRoutes(ctx: StackContext): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
   const { tokens, stack } = ctx;
-  const ownerEntityId = stack.ownerEntityId;
 
   // POST /tokens — issue a new token (owner only). The body names an Actor:
   // `principalId` is the identity the token authenticates as (default: the
@@ -31,7 +30,7 @@ export function tokenRoutes(ctx: StackContext): Hono<AppEnv> {
     if (body.subjectId !== undefined && !isValidDid(body.subjectId))
       throw new StackValidationError([{ path: 'subjectId', message: 'Must be a DID' }]);
 
-    const principalId = body.principalId ?? ownerEntityId;
+    const principalId = body.principalId ?? stack.ownerEntityId;
     const subjectId = body.subjectId ?? principalId;
     if (body.label !== undefined && typeof body.label !== 'string')
       throw new StackValidationError([{ path: 'label', message: 'Must be a string' }]);

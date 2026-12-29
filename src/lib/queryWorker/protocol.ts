@@ -27,6 +27,12 @@ export type QueryRequest = {
   /** The request's session, or null for anonymous; the worker rebuilds its scope with scopeForSession(). */
   session: TokenSession | null;
   query: StackQuery;
+  /**
+   * The stack's owner as of dispatch. A worker's adapter holds the owner in
+   * memory and sees no other connection's change to it, so the worker reopens
+   * on a mismatch rather than answer under a replaced owner.
+   */
+  ownerEntityId: string;
 };
 
 export type QueryResponse =

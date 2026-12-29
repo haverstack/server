@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createApp } from '../../src/app.js';
 import type { StackContext } from '../../src/stack.js';
+import { QueryWorkerPool } from '../../src/lib/queryWorker/pool.js';
 import { createTestContext, testConfig, tempDbPath, logger, req } from '../setup.js';
 
 /**
@@ -48,6 +49,23 @@ describe('Query worker deadline', () => {
     // the app stayed responsive throughout.
     const health = await req(patientApp, 'GET', '/health');
     expect(health.status).toBe(200);
+  });
+
+  it('fails a query whose owner the stack still does not report after reopening', async () => {
+    dbPath = tempDbPath();
+    ctx = await createTestContext(dbPath);
+    const pool = new QueryWorkerPool({
+      init: { dbPath },
+      ownerEntityId: () => 'did:key:someone-else',
+      poolSize: 1,
+      queueLimit: 16,
+      logger,
+    });
+    try {
+      await expect(pool.query(null, {}, 10_000)).rejects.toThrow(/owner changed/);
+    } finally {
+      await pool.close();
+    }
   });
 
   it('rejects new work once closed, and tolerates being closed twice', async () => {

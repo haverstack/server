@@ -33,6 +33,7 @@ describe('QueryWorkerPool — execution deadline', () => {
   it('terminates a blocked query at the deadline and keeps serving on a fresh worker', async () => {
     pool = new QueryWorkerPool({
       init: { dbPath: '/unused-by-fixture' },
+      ownerEntityId: () => 'did:key:owner',
       poolSize: 1,
       queueLimit: 16,
       logger: stubLogger(),
@@ -47,10 +48,32 @@ describe('QueryWorkerPool — execution deadline', () => {
   });
 });
 
+describe('QueryWorkerPool — owner', () => {
+  it('sends a queued request the owner as of dispatch, not as of queueing', async () => {
+    let owner = 'did:key:before';
+    pool = new QueryWorkerPool({
+      init: { dbPath: '/unused-by-fixture' },
+      ownerEntityId: () => owner,
+      poolSize: 1,
+      queueLimit: 16,
+      logger: stubLogger(),
+      workerUrl: blockingWorkerUrl,
+    });
+
+    const blocked = pool.query(null, BLOCKING, 300);
+    const queued = pool.query(null, {}, 2000);
+    owner = 'did:key:after';
+
+    await expect(blocked).rejects.toBeInstanceOf(StackTimeoutError);
+    await expect(queued).resolves.toMatchObject({ cursor: 'did:key:after' });
+  });
+});
+
 describe('QueryWorkerPool — queueing is slow, not fatal', () => {
   it('does not spend a queued deadline while the request waits for a slot', async () => {
     pool = new QueryWorkerPool({
       init: { dbPath: '/unused-by-fixture' },
+      ownerEntityId: () => 'did:key:owner',
       poolSize: 1,
       queueLimit: 16,
       logger: stubLogger(),
@@ -72,6 +95,7 @@ describe('QueryWorkerPool — queueing is slow, not fatal', () => {
   it('sheds load with a retryable timeout once the queue is full', async () => {
     pool = new QueryWorkerPool({
       init: { dbPath: '/unused-by-fixture' },
+      ownerEntityId: () => 'did:key:owner',
       poolSize: 1,
       queueLimit: 1,
       logger: stubLogger(),
@@ -95,6 +119,7 @@ describe('QueryWorkerPool — a worker that cannot boot', () => {
     const logger = stubLogger();
     pool = new QueryWorkerPool({
       init: { dbPath: '/unused-by-fixture' },
+      ownerEntityId: () => 'did:key:owner',
       poolSize: 1,
       queueLimit: 16,
       logger,
@@ -117,6 +142,7 @@ describe('QueryWorkerPool — lifecycle', () => {
   it('rejects new work once closed, and tolerates being closed twice', async () => {
     pool = new QueryWorkerPool({
       init: { dbPath: '/unused-by-fixture' },
+      ownerEntityId: () => 'did:key:owner',
       poolSize: 1,
       queueLimit: 16,
       logger: stubLogger(),

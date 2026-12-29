@@ -87,12 +87,14 @@ describe('resumeBufferKey', () => {
     const a = resumeBufferKey({
       principalId: 'p1',
       subjectId: 's1',
+      ownerEntityId: 'o1',
       filter: { typeId: ['b', 'a'], kinds: ['removed', 'created'] },
       includeRecords: true,
     });
     const b = resumeBufferKey({
       principalId: 'p1',
       subjectId: 's1',
+      ownerEntityId: 'o1',
       filter: { typeId: ['a', 'b'], kinds: ['created', 'removed'] },
       includeRecords: true,
     });
@@ -101,30 +103,44 @@ describe('resumeBufferKey', () => {
 
   it('differs across sessions, chains, filters, includeRecords, or includeUnlisted', () => {
     const base = { filter: {}, includeRecords: false };
-    const anon = resumeBufferKey({ principalId: null, subjectId: null, ...base });
-    const authed = resumeBufferKey({ principalId: 'p1', subjectId: 's1', ...base });
+    const anon = resumeBufferKey({
+      principalId: null,
+      subjectId: null,
+      ownerEntityId: 'o1',
+      ...base,
+    });
+    const authed = resumeBufferKey({
+      principalId: 'p1',
+      subjectId: 's1',
+      ownerEntityId: 'o1',
+      ...base,
+    });
     const chained = (link: number) =>
       resumeBufferKey({
         principalId: 'p1',
         subjectId: 's1',
+        ownerEntityId: 'o1',
         delegationChain: [new Uint8Array([link])],
         ...base,
       });
     const filtered = resumeBufferKey({
       principalId: null,
       subjectId: null,
+      ownerEntityId: 'o1',
       filter: { createdBy: { subjectId: 'e1' } },
       includeRecords: false,
     });
     const withRecords = resumeBufferKey({
       principalId: null,
       subjectId: null,
+      ownerEntityId: 'o1',
       ...base,
       includeRecords: true,
     });
     const withUnlisted = resumeBufferKey({
       principalId: null,
       subjectId: null,
+      ownerEntityId: 'o1',
       ...base,
       filter: { includeUnlisted: true },
     });
@@ -152,6 +168,7 @@ describe('resumeBufferKey', () => {
     const base = {
       principalId: null,
       subjectId: null,
+      ownerEntityId: 'o1',
       includeRecords: false,
     };
     const unfiltered = resumeBufferKey({ ...base, filter: {} });
@@ -165,6 +182,7 @@ describe('resumeBufferKey', () => {
     const base = {
       principalId: null,
       subjectId: null,
+      ownerEntityId: 'o1',
       includeRecords: false,
     };
     expect(resumeBufferKey({ ...base, filter: {} })).not.toBe(
@@ -179,7 +197,7 @@ describe('resumeBufferKey', () => {
   });
 
   it('keys includeUnlisted: false the same as no includeUnlisted', () => {
-    const base = { principalId: null, subjectId: null, includeRecords: false };
+    const base = { principalId: null, subjectId: null, ownerEntityId: 'o1', includeRecords: false };
     expect(resumeBufferKey({ ...base, filter: { includeUnlisted: false } })).toBe(
       resumeBufferKey({ ...base, filter: {} }),
     );
@@ -189,6 +207,7 @@ describe('resumeBufferKey', () => {
     const base = {
       principalId: null,
       subjectId: null,
+      ownerEntityId: 'o1',
       includeRecords: false,
     };
     expect(resumeBufferKey({ ...base, filter: { createdBy: {} } })).toBe(
@@ -200,6 +219,7 @@ describe('resumeBufferKey', () => {
     const base = {
       principalId: null,
       subjectId: null,
+      ownerEntityId: 'o1',
       includeRecords: false,
     };
     expect(resumeBufferKey({ ...base, filter: { parentId: 'x' } })).not.toBe(

@@ -162,6 +162,7 @@ export function changeRoutes(
         delegationChain: auth?.delegationChain,
         principalId: scope.principalId,
         subjectId: scope.subjectId,
+        ownerEntityId: ctx.stack.ownerEntityId,
         filter,
         includeRecords,
       });
@@ -289,27 +290,30 @@ export function changeRoutes(
         }, keepaliveMs);
 
         // A revoked or expired token, or a refused chain, must stop delivering.
-        // The owner's static bearer token never expires (authMiddleware
-        // compares it directly, not via the token store), so only a minted
-        // session needs re-checking; an anonymous one has no token to revoke.
+        // The owner's static bearer token never expires, but it names whoever
+        // owns the stack, so a succession ends its stream for the client to
+        // reconnect as the new owner. An anonymous one has nothing to re-check.
         const isOwnerToken =
           bearerToken !== undefined && safeCompare(bearerToken, config.ownerToken);
+        const recheckSession = () => {
+          if (isOwnerToken) {
+            if (auth?.principalId !== ctx.stack.ownerEntityId) resolveDone();
+            return;
+          }
+          void ctx.tokens
+            .lookupToken(bearerToken!)
+            .then(async (session) => {
+              if (!session) return resolveDone();
+              await assertSessionHolds(ctx.stack, session);
+            })
+            // A refused chain, or a store that can't answer. Closing is
+            // the honest answer — the client reconnects through the path
+            // that already handles a 401 — and it keeps a rejection
+            // here from going unhandled.
+            .catch(() => resolveDone());
+        };
         sessionCheck =
-          auth && !isOwnerToken && bearerToken
-            ? setInterval(() => {
-                void ctx.tokens
-                  .lookupToken(bearerToken)
-                  .then(async (session) => {
-                    if (!session) return resolveDone();
-                    await assertSessionHolds(ctx.stack, session);
-                  })
-                  // A refused chain, or a store that can't answer. Closing is
-                  // the honest answer — the client reconnects through the path
-                  // that already handles a 401 — and it keeps a rejection
-                  // here from going unhandled.
-                  .catch(() => resolveDone());
-              }, sessionCheckMs)
-            : undefined;
+          auth && bearerToken ? setInterval(recheckSession, sessionCheckMs) : undefined;
 
         await done;
       } catch (err) {

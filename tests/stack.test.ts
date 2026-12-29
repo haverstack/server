@@ -3,7 +3,8 @@ import { writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Logger } from 'pino';
-import { initStack } from '../src/stack.js';
+import { initStack, type StackContext } from '../src/stack.js';
+import { newIdentity, prepareSuccession } from './succession.js';
 import { testConfig, tempDbPath, logger, OTHER_ENTITY_ID } from './setup.js';
 
 // A minimal stub, so the mock can't silently miss calls to unmocked
@@ -106,6 +107,39 @@ describe('initStack bootstrap', () => {
     await mismatched.stack.close();
     await mismatched.tokens.close();
     mismatched.nonces.close();
+  });
+
+  it('keeps the new owner when ENTITY_ID still names a succeeded one', async () => {
+    dbPath = tempDbPath();
+    const owner = await newIdentity();
+    const config = { ...testConfig(dbPath), entityId: owner.did, ownerName: 'Jane Owner' };
+    const shutDown = async (ctx: StackContext) => {
+      await ctx.queryWorker.close();
+      await ctx.stack.close();
+      await ctx.tokens.close();
+      ctx.nonces.close();
+      ctx.installRequests.close();
+    };
+
+    const ctx = await initStack(config, logger);
+    const { next, succeed } = await prepareSuccession(ctx.stack, owner);
+    await succeed();
+    const card = await ctx.stack.getOwnerEntity();
+    expect(card?.content).toMatchObject({ did: next.did, name: 'Jane Owner' });
+    await shutDown(ctx);
+
+    const warn = spyLogger();
+    const reopened = await initStack({ ...config, ownerName: 'Another Name' }, warn);
+    try {
+      expect(reopened.stack.ownerEntityId).toBe(next.did);
+      expect(warn.warn).toHaveBeenCalledWith(
+        { configuredEntityId: owner.did, storedOwnerEntityId: next.did },
+        expect.stringMatching(/does not match/),
+      );
+      expect(await reopened.stack.getOwnerEntity()).toEqual(card);
+    } finally {
+      await shutDown(reopened);
+    }
   });
 
   it('does not register commons types when SEED_COMMONS_TYPES is unset', async () => {
