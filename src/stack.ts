@@ -7,9 +7,11 @@ import {
   NOTE,
   PAGE,
   PLACE,
+  POLL,
   POST,
   SITE,
   TASK,
+  VOTE,
   defineCommonsTypes,
 } from '@haverstack/commons';
 import type { Stack } from '@haverstack/core';
@@ -91,6 +93,8 @@ export async function initStack(config: Config, logger: Logger): Promise<StackCo
       IMAGE,
       POST,
       SITE,
+      POLL,
+      VOTE,
     ]);
   }
 
