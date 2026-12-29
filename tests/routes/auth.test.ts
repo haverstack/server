@@ -107,6 +107,23 @@ describe('POST /auth/token', () => {
     expect(session).toEqual({ principalId: keypair.did, subjectId: keypair.did });
   });
 
+  it('refuses a delegationChain with invalid_delegation, issuing no token', async () => {
+    const keypair = await generateDidKeypair();
+    const { nonce, signature } = await challengeAndSign(t, keypair);
+    const body = { did: keypair.did, nonce, signature };
+
+    const { status, data } = await req(t.app, 'POST', '/auth/token', {
+      body: { ...body, delegationChain: ['glhA'] },
+    });
+    expect(status).toBe(401);
+    expect((data as { error: { code: string } }).error.code).toBe('invalid_delegation');
+    expect(await t.ctx.tokens.listTokens()).toEqual([]);
+
+    // The refused request spends the nonce like any other redemption.
+    const retry = await req(t.app, 'POST', '/auth/token', { body });
+    expect((retry.data as { error: { code: string } }).error.code).toBe('unknown_nonce');
+  });
+
   it('refuses a client naming its own subject', async () => {
     const keypair = await generateDidKeypair();
     const { nonce, signature } = await challengeAndSign(t, keypair);
