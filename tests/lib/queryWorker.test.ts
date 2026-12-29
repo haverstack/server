@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { StackTimeoutError } from '@haverstack/core';
 import { createApp } from '../../src/app.js';
 import type { StackContext } from '../../src/stack.js';
 import { QueryWorkerPool } from '../../src/lib/queryWorker/pool.js';
@@ -62,7 +63,9 @@ describe('Query worker deadline', () => {
       logger,
     });
     try {
-      await expect(pool.query(null, {}, 10_000)).rejects.toThrow(/owner changed/);
+      const failed = pool.query(null, {}, 10_000);
+      await expect(failed).rejects.toThrow(/owner changed/);
+      await expect(failed).rejects.toBeInstanceOf(StackTimeoutError);
     } finally {
       await pool.close();
     }

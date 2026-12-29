@@ -20,7 +20,7 @@
  */
 import { parentPort, workerData } from 'node:worker_threads';
 import { LocalAdapter } from '@haverstack/adapter-local';
-import { DelegationRefusedError, type Stack } from '@haverstack/core';
+import { DelegationRefusedError, StackTimeoutError, type Stack } from '@haverstack/core';
 import { serializeError } from '@haverstack/wire-types';
 import type { QueryRequest, QueryResponse, QueryWorkerInit } from './protocol.js';
 import { scopeForSession } from '../scope.js';
@@ -51,7 +51,8 @@ async function stackOwnedBy(ownerEntityId: string): Promise<Stack> {
   }
   current ??= await open();
   if (current.ownerEntityId !== ownerEntityId) {
-    throw new Error('The stack owner changed while this query was being dispatched');
+    // Retryable: the next dispatch names the owner as it stands then.
+    throw new StackTimeoutError('The stack owner changed while this query was being dispatched');
   }
   return current;
 }

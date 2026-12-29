@@ -173,6 +173,25 @@ describe('GET /changes across a succession', () => {
     await mintedFeed.close();
   });
 
+  it('closes a stream the old owner holds open with includeUnlisted', async () => {
+    const changes = testChangesApp(ctx, testConfig(dbPath), {
+      sessionCheckMs: 20,
+      keepaliveMs: 60_000,
+    });
+    const feed = await openChangeFeed(changes, '/?includeUnlisted=true', {
+      token: await tokenFor(owner.did),
+    });
+    expect(feed.status).toBe(200);
+    await feed.waitForFrames(1);
+
+    await succeed();
+
+    const timeout = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('the stream stayed open')), 2000).unref(),
+    );
+    await Promise.race([feed.ended, timeout]);
+  });
+
   it('refuses the old owner includeUnlisted on a stream it had opened before', async () => {
     const token = await tokenFor(owner.did);
     const first = await openChangeFeed(app, '/changes?includeUnlisted=true', { token });

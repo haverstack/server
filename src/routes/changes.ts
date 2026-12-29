@@ -293,11 +293,17 @@ export function changeRoutes(
         // The owner's static bearer token never expires, but it names whoever
         // owns the stack, so a succession ends its stream for the client to
         // reconnect as the new owner. An anonymous one has nothing to re-check.
+        // Core allows includeUnlisted at subscribe and not again per delivery,
+        // so a stream holding it ends once its session is no longer the owner.
         const isOwnerToken =
           bearerToken !== undefined && safeCompare(bearerToken, config.ownerToken);
         const recheckSession = () => {
           if (isOwnerToken) {
             if (auth?.principalId !== ctx.stack.ownerEntityId) resolveDone();
+            return;
+          }
+          if (filter.includeUnlisted && !scope.ownerActingAlone) {
+            resolveDone();
             return;
           }
           void ctx.tokens
