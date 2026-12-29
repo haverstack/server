@@ -17,6 +17,8 @@ import { attachmentRoutes } from './routes/attachments.js';
 import { blobRoutes } from './routes/blobs.js';
 import { headRoutes } from './routes/head.js';
 import { entityRoutes } from './routes/entity.js';
+import { rosterRoutes } from './routes/roster.js';
+import { governanceRoutes } from './routes/governance.js';
 import { tokenRoutes } from './routes/tokens.js';
 import { authRoutes } from './routes/auth.js';
 import { installRoutes } from './routes/installs.js';
@@ -88,6 +90,8 @@ export function createApp(ctx: StackContext, config: Config, logger: Logger): Ho
   app.route('/blobs', blobRoutes());
   app.route('/head', headRoutes());
   app.route('/entity', entityRoutes());
+  app.route('/roster', rosterRoutes());
+  app.route('/governance', governanceRoutes());
   app.route('/tokens', tokenRoutes(ctx));
   app.route('/auth', authRoutes(ctx, config.authOrigin, logger));
   app.route('/installs', installRoutes(ctx));

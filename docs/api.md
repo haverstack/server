@@ -361,6 +361,66 @@ An install has two halves. **The app's half** is `POST /installs`, pinned by cor
 
 **The owner's half** is this server's own: `/installs/requests`. A request is not an approval, so it lives beside the stack file rather than in it (`<DB_PATH>.installs`) and writes nothing into the owner's data. Each key holds at most one request; a request keeps its `id` while the key re-sends the same manifest and gets a new one when the manifest changes, so the id the owner reviewed always names what they reviewed. `GET /installs/requests/:id` returns the request with its current `plan` — the families it would claim, the type versions and grants it would add or remove, requests on families other apps own, and whether the key is new — computed afresh on each read, since it depends on the stack as it stands. Approving plans the stored manifest again and applies it (`Stack.planInstall()` then `installApp()`), answering `200` with `{ "status": "installed", "install": <_install record> }`, the body `POST /installs` answers the key with once the plan is empty. The review's `plan` carries a `fingerprint`, and approving takes it back as `{ "fingerprint": "..." }`: the manifest is applied only while it still plans to that fingerprint, so the owner approves exactly what they reviewed. A plan that has changed since — the install changing, a type being defined, the key being linked — is `409` with code `conflict` and installs nothing; review it again. A missing or non-string `fingerprint` is `422`. Declining drops the request (`204`). Approving or declining acts only on the request its id names: once the key sends a different manifest, the old id answers `404`. Manifests are compared as canonical JSON, so re-sending the same one with its keys in another order keeps the request's id. A request no one re-sends for 7 days is dropped.
 
+## Roster and governance
+
+| Method | Path          | Auth     | Description                            |
+| ------ | ------------- | -------- | -------------------------------------- |
+| GET    | `/roster`     | Optional | Get the stack's roster, a `_group`     |
+| GET    | `/governance` | Optional | Read who changed the stack's governors |
+
+A stack's **roster** is the one `_group` record that says who its members are. Members cannot read `_config`, so these endpoints are how they find the roster and what changed around it. See core's [Identity § The stack's own roster](https://github.com/haverstack/core/blob/main/docs/spec/identity.md#the-stacks-own-roster).
+
+### Designating a roster
+
+The owner, acting alone, patches `rosterId` on `_config`, naming a live `_group`:
+
+```
+PATCH /records/_config/content   body: { "rosterId": "1hk153x0000g" }
+```
+
+`{ "rosterId": null }` clears it. Anyone else gets `403`. The designated group cannot be deleted while `_config` names it.
+
+**Designating a group gives nobody read access to it**, its members included. For members to see the roster, grant the group `read` on itself through [`POST /records/:id/permissions`](#permissions):
+
+```json
+{
+  "changes": [
+    {
+      "op": "add",
+      "association": {
+        "kind": "permission",
+        "label": "read",
+        "grantee": { "kind": "group", "groupId": "1hk153x0000g", "role": "member" }
+      }
+    }
+  ]
+}
+```
+
+### `GET /roster`
+
+Answers `200` with the designated record, as `GET /records/:id?includeDeleted=true` would. It answers `404` with code `not_found` both when no roster is designated and when the requester cannot read the one that is, with the same message, which names no ID. An anonymous request reads a roster that `anyone` may read.
+
+### `GET /governance`
+
+```
+GET /governance               — the log, oldest first
+GET /governance?after=WzE3…   — entries after an earlier page's cursor
+GET /governance?limit=50      — at most 50 entries
+```
+
+Answers `{ "entries": [{ "recordId", "entry" }], "cursor": ... }`. Each `entry` is spelled as a [journal](#journal) entry, and `recordId` names the record whose journal holds it. Entries are whole, permission elements included.
+
+`cursor` is opaque, sent back as `after`, and `null` once nothing follows. This server caps a page at 500 entries, so a page may be shorter than the `limit` asked for. A short page must not be read as the end of the log.
+
+The owner acting alone sees every entry, and a member sees the entries from while they were a member. What the log covers is in core's [Journal § The governance log](https://github.com/haverstack/core/blob/main/docs/spec/journal.md#the-governance-log). No token is required; refusals are:
+
+| Status | Code          | When                                                                                                        |
+| ------ | ------------- | ----------------------------------------------------------------------------------------------------------- |
+| `400`  | `bad_request` | A `limit` that is not a positive integer, or an `after` the server cannot decode                            |
+| `403`  | `permission`  | An app acting for someone else; or a requester who was never a member and can read the roster               |
+| `404`  | `not_found`   | No roster is designated; or the requester was never a member and cannot read it. The two answer identically |
+
 ## Entity & Tokens
 
 | Method | Path              | Auth       | Description                           |

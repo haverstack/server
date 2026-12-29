@@ -23,7 +23,7 @@
  * description that they pin a *client* obligation rather than a server one,
  * and neither can be dispatched against a conformant server without forging
  * the response it checks. The rest name a surface this server does not
- * serve: rosters, the governance log, succession and signed delegations.
+ * serve: succession and signed delegations.
  * Everything else — including the cases that need a second principal, a
  * readable attachment reference, an adapter-level write, or a server
  * configured with a deadline no query can meet — is dispatched.
@@ -73,6 +73,7 @@ import type { ConformanceFixture } from '@haverstack/conformance-fixtures';
 import type {
   WireBlobsResponse,
   WireError,
+  WireGovernanceLogResponse,
   WireHeadResponse,
   WireJournalResponse,
   WireRecord,
@@ -3725,50 +3726,271 @@ describe('attachmentUpload fixtures', () => {
 });
 
 // -------------------------------------------------------
-// Roster
+// Roster and governance log
 // -------------------------------------------------------
 
+// The fixtures' placeholder ids, substituted for what this stack mints.
+const FIXTURE_ROSTER_ID = '1hk153x00001';
+const FIXTURE_OWNER_ID = 'entity-owner-123';
+const ADMIN_DID = 'did:key:admin';
+const MEMBER_DID = 'did:key:member';
+const OUTSIDER_DID = 'did:key:outsider';
+
+const rosterEntry = (label: 'admin' | 'member', entityId: string) => ({
+  kind: 'relationship' as const,
+  label,
+  target: { kind: 'entity' as const, entityId },
+});
+
+const asSeeded = (value: unknown, rosterId: string): unknown =>
+  JSON.parse(
+    JSON.stringify(value)
+      .replaceAll(FIXTURE_ROSTER_ID, rosterId)
+      .replaceAll(FIXTURE_OWNER_ID, TEST_ENTITY_ID),
+  );
+
+async function tokenFor(subjectId: string, principalId?: string): Promise<string> {
+  const { token } = await t.ctx.adapter.createToken({ subjectId, principalId });
+  return token;
+}
+
+/** Entries on different Records are ordered by time alone, so each write takes its own. */
+const nextInstant = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+async function write(method: string, path: string, token: string, body: unknown) {
+  await nextInstant();
+  const { status, data } = await req(t.app, method, path, { token, body });
+  expect(status, JSON.stringify(data)).toBe(200);
+  return data as { id: string };
+}
+
+const designateRoster = (rosterId: string) =>
+  write('PATCH', '/records/_config/content', TEST_TOKEN, { rosterId });
+
+function createRoster(permissions: unknown[] = []) {
+  return write('POST', '/records', TEST_TOKEN, {
+    typeId: GROUP_TYPE,
+    content: { name: 'Members' },
+    associations: [rosterEntry('admin', ADMIN_DID)],
+    ...(permissions.length > 0 && { permissions }),
+  });
+}
+
+const addAssociation = (id: string, token: string, association: unknown) =>
+  write('POST', `/records/${id}/associations`, token, {
+    changes: [{ op: 'add', association }],
+  });
+
+const shareWithMembers = (id: string) =>
+  write('POST', `/records/${id}/permissions`, TEST_TOKEN, {
+    changes: [
+      {
+        op: 'add',
+        association: {
+          kind: 'permission',
+          label: 'read',
+          grantee: { kind: 'group', groupId: id, role: 'member' },
+        },
+      },
+    ],
+  });
+
 describe('getRoster fixtures', () => {
-  // This server does not serve GET /roster.
-  const SKIPPED = new Set([
-    'get-roster-found',
-    'get-roster-soft-deleted',
-    'get-roster-none-designated',
-    'get-roster-unreadable',
-  ]);
+  const handled = new Set<string>();
+
+  function find(name: string) {
+    handled.add(name);
+    return getRosterFixtures.find((f) => f.name === name)!;
+  }
+
+  async function expectFixture(
+    fixture: ConformanceFixture,
+    token: string | undefined,
+    rosterId = FIXTURE_ROSTER_ID,
+  ) {
+    const { status, data } = await req(t.app, fixture.method, fixture.path, { token });
+    expect(status).toBe(fixture.responseStatus);
+    const expected = asSeeded(fixture.responseBody, rosterId) as Record<string, unknown>;
+    if (status !== 200) {
+      expect(data).toEqual(expected);
+      return;
+    }
+    const body = data as Record<string, unknown>;
+    for (const key of ['id', 'typeId', 'content', 'version', 'permissions']) {
+      expect(body[key]).toEqual(expected[key]);
+    }
+    expect(body.associations ?? []).toEqual(
+      expect.arrayContaining((expected.associations ?? []) as unknown[]),
+    );
+    expect('deletedAt' in body).toBe('deletedAt' in expected);
+  }
+
+  test('get-roster-found', async () => {
+    const fixture = find('get-roster-found');
+    const { id } = await createRoster();
+    await designateRoster(id);
+    await addAssociation(id, TEST_TOKEN, rosterEntry('member', MEMBER_DID));
+    await shareWithMembers(id);
+    // The fixture's record is at version 1: membership and sharing bump none.
+    await expectFixture(fixture, await tokenFor(MEMBER_DID), id);
+  });
+
+  test('get-roster-soft-deleted', async () => {
+    const fixture = find('get-roster-soft-deleted');
+    const { id } = await write('POST', '/records', TEST_TOKEN, {
+      typeId: GROUP_TYPE,
+      content: { name: 'Members' },
+      permissions: [{ kind: 'anyone', label: 'read' }],
+    });
+    await designateRoster(id);
+    // Written to the store directly: a Stack refuses to delete its roster.
+    await t.ctx.adapter.deleteRecord(id);
+    await expectFixture(fixture, await tokenFor(OUTSIDER_DID), id);
+  });
+
+  test('get-roster-none-designated', async () => {
+    const fixture = find('get-roster-none-designated');
+    await expectFixture(fixture, TEST_TOKEN);
+  });
+
+  test('get-roster-unreadable', async () => {
+    const fixture = find('get-roster-unreadable');
+    const { id } = await createRoster();
+    await designateRoster(id);
+    await expectFixture(fixture, await tokenFor(OUTSIDER_DID), id);
+  });
 
   test('coverage', () => {
     assertCoverage(
       getRosterFixtures.map((f) => f.name),
+      handled,
       new Set(),
-      SKIPPED,
     );
   });
 });
 
-// -------------------------------------------------------
-// Governance log
-// -------------------------------------------------------
-
 describe('getGovernanceLog fixtures', () => {
-  // This server does not serve GET /governance-log.
-  const SKIPPED = new Set([
-    'get-governance-log-page-reports-a-cursor-to-resume-from',
-    'get-governance-log-last-page-ends-with-a-null-cursor',
-    'get-governance-log-member-sees-their-own-time-whole',
-    'get-governance-log-permission-denied-never-a-member',
-    'get-governance-log-permission-denied-delegated-app',
-    'get-governance-log-none-designated',
-    'get-governance-log-unreadable-roster',
-    'get-governance-log-malformed-cursor',
-    'get-governance-log-limit-zero',
-  ]);
+  const handled = new Set<string>();
+
+  function find(name: string) {
+    handled.add(name);
+    return getGovernanceLogFixtures.find((f) => f.name === name)!;
+  }
+
+  /** The history every 200 fixture answers from. */
+  async function seedHistory() {
+    // The admin's write access is what lets it add the member itself.
+    const { id } = await createRoster(
+      (['read', 'write'] as const).map((label) => ({
+        kind: 'permission',
+        label,
+        grantee: { kind: 'entity', entityId: ADMIN_DID },
+      })),
+    );
+    await designateRoster(id);
+    await addAssociation(id, await tokenFor(ADMIN_DID), rosterEntry('member', MEMBER_DID));
+    await shareWithMembers(id);
+    return id;
+  }
+
+  // `seq`, `at` and the cursor's spelling are this server's own.
+  const comparable = (body: unknown) =>
+    (body as WireGovernanceLogResponse).entries.map(({ recordId, entry }) => ({
+      recordId,
+      kind: entry.kind,
+      ops: entry.ops,
+      version: entry.version,
+      typeId: entry.typeId,
+      actor: entry.actor,
+      associations: entry.associations,
+    }));
+
+  async function expectPage(
+    fixture: ConformanceFixture,
+    rosterId: string,
+    token: string,
+    path = fixture.path,
+  ) {
+    const { status, data } = await req(t.app, fixture.method, path, { token });
+    expect(status).toBe(fixture.responseStatus);
+    expect(comparable(data)).toEqual(comparable(asSeeded(fixture.responseBody, rosterId)));
+    return (data as WireGovernanceLogResponse).cursor;
+  }
+
+  async function expectRefusal(fixture: ConformanceFixture, token: string) {
+    const { status, data } = await req(t.app, fixture.method, fixture.path, { token });
+    expect(status).toBe(fixture.responseStatus);
+    expect((data as WireError).error.code).toBe((fixture.responseBody as WireError).error.code);
+    return data as WireError;
+  }
+
+  test('get-governance-log-page-reports-a-cursor-to-resume-from', async () => {
+    const fixture = find('get-governance-log-page-reports-a-cursor-to-resume-from');
+    const id = await seedHistory();
+    expect(await expectPage(fixture, id, await tokenFor(ADMIN_DID))).toEqual(expect.any(String));
+  });
+
+  test('get-governance-log-last-page-ends-with-a-null-cursor', async () => {
+    const fixture = find('get-governance-log-last-page-ends-with-a-null-cursor');
+    const id = await seedHistory();
+    const token = await tokenFor(ADMIN_DID);
+    const first = await req(t.app, 'GET', '/governance?limit=2', { token });
+    const { cursor } = first.data as WireGovernanceLogResponse;
+    const path = `/governance?after=${encodeURIComponent(cursor!)}&limit=2`;
+    expect(await expectPage(fixture, id, token, path)).toBeNull();
+  });
+
+  test('get-governance-log-member-sees-their-own-time-whole', async () => {
+    const fixture = find('get-governance-log-member-sees-their-own-time-whole');
+    const id = await seedHistory();
+    expect(await expectPage(fixture, id, await tokenFor(MEMBER_DID))).toBeNull();
+  });
+
+  test('get-governance-log-permission-denied-never-a-member', async () => {
+    const fixture = find('get-governance-log-permission-denied-never-a-member');
+    const { id } = await createRoster([{ kind: 'anyone', label: 'read' }]);
+    await designateRoster(id);
+    await expectRefusal(fixture, await tokenFor(OUTSIDER_DID));
+  });
+
+  test('get-governance-log-permission-denied-delegated-app', async () => {
+    const fixture = find('get-governance-log-permission-denied-delegated-app');
+    const tokens = [
+      await tokenFor(MEMBER_DID, OTHER_ENTITY_ID),
+      await tokenFor(TEST_ENTITY_ID, OTHER_ENTITY_ID),
+    ];
+    for (const token of tokens) await expectRefusal(fixture, token);
+    await seedHistory();
+    for (const token of tokens) await expectRefusal(fixture, token);
+  });
+
+  test('get-governance-log-none-designated', async () => {
+    const fixture = find('get-governance-log-none-designated');
+    await expectRefusal(fixture, await tokenFor(MEMBER_DID));
+  });
+
+  test('get-governance-log-unreadable-roster', async () => {
+    const fixture = find('get-governance-log-unreadable-roster');
+    const token = await tokenFor(OUTSIDER_DID);
+    const none = await expectRefusal(fixture, token);
+    await seedHistory();
+    expect(await expectRefusal(fixture, token)).toEqual(none);
+  });
+
+  test.each(['get-governance-log-malformed-cursor', 'get-governance-log-limit-zero'])(
+    '%s',
+    async (name) => {
+      const fixture = find(name);
+      await seedHistory();
+      await expectRefusal(fixture, await tokenFor(ADMIN_DID));
+    },
+  );
 
   test('coverage', () => {
     assertCoverage(
       getGovernanceLogFixtures.map((f) => f.name),
+      handled,
       new Set(),
-      SKIPPED,
     );
   });
 });
