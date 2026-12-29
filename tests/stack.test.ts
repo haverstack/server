@@ -137,9 +137,11 @@ describe('initStack bootstrap', () => {
         'org.haverstack/note@1',
         'org.haverstack/page@1',
         'org.haverstack/place@1',
+        'org.haverstack/poll@1',
         'org.haverstack/post@1',
         'org.haverstack/site@1',
         'org.haverstack/task@1',
+        'org.haverstack/vote@1',
       ].sort(),
     );
     await ctx.queryWorker.close();
