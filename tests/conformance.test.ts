@@ -22,8 +22,8 @@
  * A skip states its reason beside it. Some fixtures pin a *client*
  * obligation, and can't be dispatched against a conformant server without
  * forging the response they check; some describe a conformant server unlike
- * this one; the rest name a surface this server does not serve, such as
- * succession. Everything else — including the cases that need a second
+ * this one; the rest name a surface this server does not serve. Everything
+ * else — including the cases that need a second
  * principal, a readable attachment reference, an adapter-level write, or a
  * server configured with a deadline no query can meet — is dispatched.
  */
@@ -66,6 +66,10 @@ import {
   succeedFixtures,
   AUTH_FIXTURE_DID,
   AUTH_FIXTURE_NONCE,
+  SUCCESSION_FIXTURE_FROM,
+  SUCCESSION_FIXTURE_COMMITMENT,
+  SUCCESSION_FIXTURE_FOREIGN_LINK,
+  SUCCESSION_FIXTURE_LINK_CID,
 } from '@haverstack/conformance-fixtures';
 import * as conformanceFixtures from '@haverstack/conformance-fixtures';
 import type { ConformanceFixture } from '@haverstack/conformance-fixtures';
@@ -78,6 +82,7 @@ import type {
   WireRecord,
 } from '@haverstack/wire-types';
 import { generateId, hashSchema } from '@haverstack/core';
+import { base64urlDecode } from '@haverstack/core/wire';
 import type { AuthorityAssociation } from '@haverstack/core';
 import {
   buildTestApp,
@@ -4010,27 +4015,86 @@ describe('getGovernanceLog fixtures', () => {
 // -------------------------------------------------------
 
 describe('succeed fixtures', () => {
-  // This server does not serve POST /identity/succeed.
-  const SKIPPED = new Set([
-    'succeed-records-the-succession',
-    'succeed-same-succession-again',
-    'succeed-same-succession-after-expiry',
-    'succeed-already-succeeded-by-another',
-    'succeed-unauthenticated',
-    'succeed-session-is-not-the-audience',
-    'succeed-expired-link',
-    'succeed-revoked-link',
-    'succeed-misaligned-chain',
-    'succeed-no-recorded-commitment',
-    'succeed-commitment-mismatch',
-    'succeed-missing-chain',
-    'succeed-empty-chain',
-  ]);
+  const SKIPPED = new Set<string>();
+  const handled = new Set<string>();
+
+  /** The card every fixture but two assumes: the old identity, committed to its successor. */
+  async function seedCard({ committed = true } = {}) {
+    await t.ctx.stack.create('_entity@1', {
+      did: SUCCESSION_FIXTURE_FROM,
+      name: 'Old identity',
+      ...(committed && { successor: SUCCESSION_FIXTURE_COMMITMENT }),
+    });
+  }
+
+  async function sessionToken() {
+    const session = { principalId: AUTH_FIXTURE_DID, subjectId: AUTH_FIXTURE_DID };
+    return (await t.ctx.tokens.createToken(session)).token;
+  }
+
+  function dispatch(name: string, token: string | undefined) {
+    const fixture = succeedFixtures.find((f) => f.name === name)!;
+    return req(t.app, fixture.method, fixture.path, { token, body: fixture.requestBody });
+  }
+
+  async function seedRecorded() {
+    await seedCard();
+    const { status } = await dispatch('succeed-records-the-succession', await sessionToken());
+    expect(status).toBe(200);
+  }
+
+  /** The state each fixture's description assumes. */
+  const ASSUMES: Record<string, () => Promise<void>> = {
+    'succeed-records-the-succession': () => seedCard(),
+    'succeed-same-succession-again': seedRecorded,
+    'succeed-same-succession-after-expiry': seedRecorded,
+    'succeed-already-succeeded-by-another': async () => {
+      await seedCard();
+      await t.ctx.stack.succeed(
+        [SUCCESSION_FIXTURE_COMMITMENT, SUCCESSION_FIXTURE_FOREIGN_LINK].map(base64urlDecode),
+      );
+    },
+    'succeed-unauthenticated': () => seedCard(),
+    'succeed-session-is-not-the-audience': () => seedCard(),
+    'succeed-expired-link': () => seedCard(),
+    'succeed-revoked-link': async () => {
+      await seedCard();
+      await t.ctx.stack.create('_revocation@1', { cid: SUCCESSION_FIXTURE_LINK_CID });
+    },
+    'succeed-misaligned-chain': () => seedCard(),
+    'succeed-no-recorded-commitment': () => seedCard({ committed: false }),
+    'succeed-commitment-mismatch': () => seedCard(),
+    'succeed-missing-chain': () => seedCard(),
+    'succeed-empty-chain': () => seedCard(),
+  };
+
+  test.each(succeedFixtures)('$name', async (fixture) => {
+    handled.add(fixture.name);
+    await ASSUMES[fixture.name]!();
+    const token = fixture.name === 'succeed-unauthenticated' ? undefined : await sessionToken();
+
+    const { status, data } = await dispatch(fixture.name, token);
+
+    expect(status).toBe(fixture.responseStatus);
+    if (fixture.responseStatus === 200) {
+      expect(data).toEqual(fixture.responseBody);
+      const recorded = await t.ctx.stack.query({ filter: { typeId: '_succession@1' } });
+      expect(recorded.records).toHaveLength(1);
+    } else if (fixture.responseBody === undefined) {
+      expect(data).toBe('');
+      expect((await dispatch(fixture.name, 'not-a-token')).status).toBe(401);
+    } else {
+      // Messages are the server's own; the code and details are the contract.
+      const { code, details } = (fixture.responseBody as WireError).error;
+      expect((data as WireError).error.code).toBe(code);
+      expect((data as WireError).error.details).toEqual(details);
+    }
+  });
 
   test('coverage', () => {
     assertCoverage(
       succeedFixtures.map((f) => f.name),
-      new Set(),
+      handled,
       SKIPPED,
     );
   });

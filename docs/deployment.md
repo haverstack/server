@@ -180,7 +180,7 @@ A given `DB_PATH` may be held open by only one process at a time. If a second se
 
 ## After the owner is succeeded
 
-A [succession](https://github.com/haverstack/core/blob/main/docs/spec/identity.md#succeeding-the-owner) of the stack owner takes effect on the running server, with no restart:
+A [succession](https://github.com/haverstack/core/blob/main/docs/spec/identity.md#succeeding-the-owner) of the stack owner, sent to [`POST /identity/succeed`](./api.md#identity-succession), takes effect on the running server, with no restart:
 
 - **`OWNER_TOKEN` follows the owner.** It is the operator's credential, not the old key's, so it authenticates as the new owner from the next request. A `GET /changes` stream opened with it is closed within 30 seconds, and the client's reconnect gets the new owner's view. If the old key was stolen along with `OWNER_TOKEN` or the host, replace `OWNER_TOKEN` too: a succession does not rotate it.
 - **Tokens issued to the old DID stay valid, as a non-owner.** The old key can also still complete the [DID handshake](#the-did-handshake-is-open-by-design). Neither carries owner access. A `GET /changes` stream the old DID opened with `includeUnlisted` is closed within 30 seconds; its other streams stay open, limited to what it can still read. Revoke the old DID's tokens with `DELETE /tokens/:id` if it should not stay signed in, and review every token created while it may have been compromised, including any naming the new DID, which would carry owner access: none of those are revoked for you.

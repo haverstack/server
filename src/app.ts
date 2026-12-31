@@ -22,6 +22,7 @@ import { governanceRoutes } from './routes/governance.js';
 import { tokenRoutes } from './routes/tokens.js';
 import { authRoutes } from './routes/auth.js';
 import { installRoutes } from './routes/installs.js';
+import { identityRoutes } from './routes/identity.js';
 import { wireError } from './wireError.js';
 import { scopeForSession } from './lib/scope.js';
 
@@ -95,6 +96,7 @@ export function createApp(ctx: StackContext, config: Config, logger: Logger): Ho
   app.route('/tokens', tokenRoutes(ctx));
   app.route('/auth', authRoutes(ctx, config.authOrigin, logger));
   app.route('/installs', installRoutes(ctx));
+  app.route('/identity', identityRoutes(logger));
 
   app.notFound((c) => wireError(c, 404, 'not_found', 'Not found'));
 
