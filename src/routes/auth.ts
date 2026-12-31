@@ -1,5 +1,4 @@
 import { Hono } from 'hono';
-import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import {
   verifyAuthChallenge,
   base64urlDecode,
@@ -7,16 +6,11 @@ import {
   parseAuthTokenBody,
 } from '@haverstack/core/wire';
 import { DelegationRefusedError } from '@haverstack/core';
-import { WIRE_AUTH_ERROR_STATUS } from '@haverstack/wire-types';
-import type {
-  WireAuthChallengeResponse,
-  WireAuthTokenResponse,
-  WireAuthErrorCode,
-} from '@haverstack/wire-types';
-import type { Context } from 'hono';
+import type { WireAuthChallengeResponse, WireAuthTokenResponse } from '@haverstack/wire-types';
 import type { TokenSession } from '@haverstack/core/wire';
 import type { Logger } from 'pino';
 import type { AppEnv } from '../types.js';
+import { authError } from '../wireError.js';
 import { knownParams } from '../middleware/params.js';
 import type { StackContext } from '../stack.js';
 import { readJson } from '../lib/json.js';
@@ -34,16 +28,6 @@ import { delegatedSession, isSigningDidKey, verifyDid } from '../lib/delegation.
 // from one the owner minted, and a signed delegation from one it asserted.
 const AUTH_TOKEN_LABEL = 'did-challenge';
 const DELEGATED_TOKEN_LABEL = 'did-delegation';
-
-/**
- * `{ error: { code, message } }` for the handshake-specific codes,
- * deliberately outside WireErrorCode — no Stack operation has begun at
- * this point, so none of these maps to a StackError. See
- * docs/spec/wire-format.md § Authentication.
- */
-function authError(c: Context<AppEnv>, code: WireAuthErrorCode, message: string): Response {
-  return c.json({ error: { code, message } }, WIRE_AUTH_ERROR_STATUS[code] as ContentfulStatusCode);
-}
 
 export function authRoutes(ctx: StackContext, authOrigin: string, logger: Logger): Hono<AppEnv> {
   const app = new Hono<AppEnv>();

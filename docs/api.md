@@ -92,6 +92,60 @@ Auth failures use their own vocabulary, deliberately outside the `WireErrorCode`
 
 The retryable column is why these carry a `code` at all rather than being bodyless 401s, as a refused session is: a stale or unknown nonce means re-run the handshake once from `POST /auth/challenge`; a rejected signature will be rejected identically forever, so a client that retried it would loop. `unknown_nonce` deliberately does not distinguish "never issued" from "already spent" from "issued to a different DID" — the three differ only in what an attacker would learn.
 
+## Identity succession
+
+| Method | Path                | Auth     | Description                                            |
+| ------ | ------------------- | -------- | ------------------------------------------------------ |
+| POST   | `/identity/succeed` | Required | Record that the session's identity follows another one |
+
+An identity replaces its key by naming a new identity that follows it, on the strength of a commitment it signed and recorded beforehand. **A succession is permanent**: there is no endpoint to undo or change one, not even for the owner, an identity is succeeded only once, and the new identity can never commit to a successor of its own. The model is core's [Identity § Succession](https://github.com/haverstack/core/blob/main/docs/spec/identity.md#succession).
+
+### Recording a commitment in advance
+
+The commitment is signed by the current identity and names an offline key to be kept apart from it (`issueSuccessorCommitment()` in `@haverstack/ucan`). Its envelope, base64url-encoded, goes in the `successor` field of that identity's `_entity` card. Do this while the key is still safe: **a succession is refused unless the card already records the commitment its chain starts from.**
+
+```
+PATCH /entity/content   { "successor": "glhA..." }
+```
+
+That is the owner's card. Any other identity's card takes the same patch at `PATCH /records/:id/content`. `PATCH /entity/content` answers `404` when the owner has no card (`OWNER_NAME` creates one at startup).
+
+### Presenting the chain
+
+When the old key is to be replaced, the offline key signs a succession naming the new DID (`issueSuccession()`). The new identity then gets a token for itself through the [handshake](#authentication), with no `delegationChain` there, and sends the chain under it:
+
+```
+POST /identity/succeed   { "delegationChain": ["glhA...", "glhA..."] }
+                       → { "from": "did:key:z6Mk...", "to": "did:key:z6Mk..." }
+```
+
+`delegationChain` is `[commitment, succession]` as base64url envelopes, root first. The session's identity must be the one the chain names; no other standing is asked, and nobody else's will do, the owner's included. `APIAdapter.succeed()` sends this request.
+
+Sending the same succession again answers the same `200`, even after its link has expired, so a client that lost the response retries. A retry also finishes anything an interrupted request left unmoved.
+
+### What moves to the new identity
+
+- **Ownership**, if the old identity owned the stack. Discovery reports the new owner from then on; see [After the owner is succeeded](./deployment.md#after-the-owner-is-succeeded).
+- **Grants, record-level permissions and `member` or `admin` roster entries** naming the old DID.
+- **Authorship, for access decisions.** The new identity has the author's access to what the old one wrote. `createdBy`, `updatedBy`, the journal and version history still name the old DID.
+
+A card for the new DID is created from the old one if there is none, and the old card stays. Delegations the old identity issued stop working, so the new one issues them again. Tokens issued to the old DID still authenticate it, without the authority that moved.
+
+### Responses
+
+| Status | Code                 | When                                                                                                                                                                                                      |
+| ------ | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 200    | —                    | The succession is recorded, now or by an earlier request                                                                                                                                                  |
+| 400    | `bad_request`        | The body is not an object, lacks `delegationChain` or carries another key, or the request has a query param                                                                                               |
+| 401    | none, and no body    | No bearer token, or an invalid one                                                                                                                                                                        |
+| 401    | `invalid_delegation` | The chain won't decode or is refused: it does not validate, is not a succession, is outside its time bounds, has a revoked link or names another identity. So is a delegated session that no longer holds |
+| 409    | `conflict`           | The chain contradicts the stack: no commitment recorded for the old identity, a different one recorded, or the old identity already succeeded by someone else, among others                               |
+| 422    | `validation`         | `delegationChain` is not a non-empty array of base64url strings                                                                                                                                           |
+
+The two `401`s call for different things: a new handshake may fix a refused session, but not a refused chain.
+
+Discovery does not advertise this endpoint; it is always served.
+
 ## Records
 
 | Method | Path                             | Auth     | Description                               |

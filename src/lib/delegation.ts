@@ -53,6 +53,14 @@ async function decodeLink(encoded: string): Promise<Uint8Array> {
 }
 
 /**
+ * The envelopes of a base64url chain, in the order given. Throws
+ * DelegationRefusedError when one won't decode.
+ */
+export function decodeChain(encoded: readonly string[]): Promise<Uint8Array[]> {
+  return Promise.all(encoded.map(decodeLink));
+}
+
+/**
  * The session a token request's chain asks for, verified as delegated to
  * `principalId`. The subject is read from the verified chain alone. Throws
  * DelegationRefusedError when the chain won't decode or doesn't hold; any
@@ -63,7 +71,7 @@ export async function delegatedSession(
   encoded: readonly string[],
   principalId: string,
 ): Promise<TokenSession> {
-  const delegationChain = await Promise.all(encoded.map(decodeLink));
+  const delegationChain = await decodeChain(encoded);
   if (!stack.verifyDelegationChain) {
     throw new DelegationRefusedError('This stack was opened without `verifyDelegation`.');
   }
