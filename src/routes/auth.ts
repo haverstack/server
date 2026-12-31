@@ -6,7 +6,7 @@ import {
   parseAuthChallengeBody,
   parseAuthTokenBody,
 } from '@haverstack/core/wire';
-import { isValidDidKey } from '@haverstack/core/did';
+import { DelegationRefusedError } from '@haverstack/core';
 import { WIRE_AUTH_ERROR_STATUS } from '@haverstack/wire-types';
 import type {
   WireAuthChallengeResponse,
@@ -14,6 +14,7 @@ import type {
   WireAuthErrorCode,
 } from '@haverstack/wire-types';
 import type { Context } from 'hono';
+import type { TokenSession } from '@haverstack/core/wire';
 import type { Logger } from 'pino';
 import type { AppEnv } from '../types.js';
 import { knownParams } from '../middleware/params.js';
@@ -21,17 +22,18 @@ import type { StackContext } from '../stack.js';
 import { readJson } from '../lib/json.js';
 import { createExpiredTokenSweeper } from '../lib/tokenSweep.js';
 import { SELF_SERVICE_TTL_MS } from '../lib/selfService.js';
+import { delegatedSession, isSigningDidKey, verifyDid } from '../lib/delegation.js';
 
-// The handshake never issues a delegated token: proving key possession
-// proves the principal and nothing about whom it may act for, and no signed
-// delegation is accepted. A token gets the self-service lifetime rather than
-// the owner's choice of one.
+// Proving key possession proves the principal and nothing about whom it may
+// act for, so only a delegation the subject signed gives a token another
+// subject. Delegated or not, it gets the self-service lifetime; a chain's own
+// expiry is the stack's to check, on every request.
 
 // Stamped on every handshake-issued token. GET /tokens is the owner's only
-// view of what exists, and without this a self-service token is
-// indistinguishable from one the owner minted deliberately — so "revoke
-// everything the handshake handed out" would be an unanswerable question.
+// view of what exists, and these labels are how it tells a self-service token
+// from one the owner minted, and a signed delegation from one it asserted.
 const AUTH_TOKEN_LABEL = 'did-challenge';
+const DELEGATED_TOKEN_LABEL = 'did-delegation';
 
 /**
  * `{ error: { code, message } }` for the handshake-specific codes,
@@ -51,7 +53,7 @@ export function authRoutes(ctx: StackContext, authOrigin: string, logger: Logger
   // Unauthenticated: this is how a token is earned in the first place.
   app.post('/challenge', knownParams(), async (c) => {
     const body = parseAuthChallengeBody(await readJson(c));
-    if (!isValidDidKey(body.did)) {
+    if (!isSigningDidKey(body.did)) {
       return authError(c, 'invalid_did', 'Not a valid did:key');
     }
     const { nonce, expiresAt } = ctx.nonces.issue(body.did);
@@ -63,14 +65,7 @@ export function authRoutes(ctx: StackContext, authOrigin: string, logger: Logger
   // Unauthenticated for the same reason.
   app.post('/token', knownParams(), async (c) => {
     const body = parseAuthTokenBody(await readJson(c));
-    // A chain asks for a token acting for someone else, so it is refused
-    // outright rather than answered with an undelegated one. The nonce is
-    // still spent, as on every redemption attempt.
-    if (body.delegationChain !== undefined) {
-      ctx.nonces.redeem(body.did, body.nonce);
-      return authError(c, 'invalid_delegation', 'Delegation chains are not accepted');
-    }
-    if (!isValidDidKey(body.did)) {
+    if (!isSigningDidKey(body.did)) {
       return authError(c, 'invalid_did', 'Not a valid did:key');
     }
 
@@ -96,23 +91,35 @@ export function authRoutes(ctx: StackContext, authOrigin: string, logger: Logger
     const verified = await verifyAuthChallenge(
       { origin: authOrigin, did: body.did, nonce: body.nonce },
       signatureBytes,
+      { verifyDid },
     ).catch(() => false);
     if (!verified) return authError(c, 'invalid_signature', 'Signature does not verify');
+
+    // Only now is the chain examined: an unproven caller learns nothing
+    // about it. A refusal issues nothing, never an undelegated token.
+    let session: TokenSession = { principalId: body.did, subjectId: body.did };
+    if (body.delegationChain !== undefined) {
+      try {
+        session = await delegatedSession(ctx.stack, body.delegationChain, body.did);
+      } catch (err) {
+        if (!(err instanceof DelegationRefusedError)) throw err;
+        logger.warn(
+          { requestId: c.get('requestId'), did: body.did, reason: err.message },
+          'Refused a delegation chain at the handshake',
+        );
+        return authError(c, 'invalid_delegation', 'Delegation chain refused');
+      }
+    }
 
     // Reclaim expired rows before adding one. Throttled internally, so this
     // is a no-op on all but the first handshake of each interval.
     await sweepExpiredTokens();
 
-    // Undelegated by construction: principalId and subjectId are both the
-    // proven DID. Never let a client name its own subject.
     const expiresAt = new Date(Date.now() + SELF_SERVICE_TTL_MS);
-    const { token } = await ctx.tokens.createToken(
-      { subjectId: body.did, principalId: body.did },
-      {
-        expiresAt,
-        label: AUTH_TOKEN_LABEL,
-      },
-    );
+    const { token } = await ctx.tokens.createToken(session, {
+      expiresAt,
+      label: session.delegationChain ? DELEGATED_TOKEN_LABEL : AUTH_TOKEN_LABEL,
+    });
 
     // Reported from the value just written rather than read back through
     // listTokens(), an unpaginated scan of every token ever issued — on an
@@ -122,8 +129,8 @@ export function authRoutes(ctx: StackContext, authOrigin: string, logger: Logger
     const response: WireAuthTokenResponse = {
       token,
       expiresAt: expiresAt.toISOString(),
-      principalId: body.did,
-      subjectId: body.did,
+      principalId: session.principalId,
+      subjectId: session.subjectId,
     };
 
     // The one place a bearer token comes into existence without the owner
@@ -131,7 +138,12 @@ export function authRoutes(ctx: StackContext, authOrigin: string, logger: Logger
     // that it happened. errorMiddleware already logs denied-but-verified
     // requests; this is its counterpart on the granting side.
     logger.info(
-      { requestId: c.get('requestId'), did: body.did, expiresAt: expiresAt.toISOString() },
+      {
+        requestId: c.get('requestId'),
+        did: body.did,
+        subjectId: session.subjectId,
+        expiresAt: expiresAt.toISOString(),
+      },
       'Issued a token via the DID challenge-response handshake',
     );
     return c.json(response);

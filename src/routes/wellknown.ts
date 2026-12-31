@@ -3,6 +3,7 @@ import {
   WIRE_PROTOCOL_VERSION,
   AUTH_METHOD_DID_CHALLENGE,
   CHANGE_TRANSPORT_SSE,
+  DELEGATION_FORMAT_UCAN,
 } from '@haverstack/wire-types';
 import type { DiscoveryResponse } from '@haverstack/wire-types';
 import type { AppEnv } from '../types.js';
@@ -32,7 +33,7 @@ export function wellknownRoutes(ctx: StackContext, config: Config): Hono<AppEnv>
       // server, so it's always advertised — a client holding a DID
       // credential learns at open() that there's a handshake to perform,
       // rather than discovering it as a 404 partway through one.
-      auth: { methods: [AUTH_METHOD_DID_CHALLENGE] },
+      auth: { methods: [AUTH_METHOD_DID_CHALLENGE], delegations: [DELEGATION_FORMAT_UCAN] },
       // Top-level rather than inside `capabilities`, which carries only
       // what the `...ctx.stack.capabilities` spread brings. An object rather
       // than a boolean for the same reason `auth` is: the surface grows

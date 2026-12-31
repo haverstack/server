@@ -40,10 +40,11 @@ describe('GET /.well-known/stack', () => {
     expect(capabilities.filter.content).toBe('path');
   });
 
-  it('advertises the DID challenge-response handshake', async () => {
+  it('advertises the DID challenge-response handshake and the delegation format', async () => {
     const { data } = await req(t.app, 'GET', '/.well-known/stack');
     expect((data as { auth?: { methods: string[] } }).auth).toEqual({
       methods: ['did-challenge'],
+      delegations: ['ucan/dlg@1.0.0'],
     });
   });
 
