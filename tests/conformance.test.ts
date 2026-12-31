@@ -19,14 +19,13 @@
  * fixture this file hasn't been told about — that's what makes this an
  * acceptance gate rather than a snapshot of one day's fixture list.
  *
- * A skip is one of two things. Two fixtures each state in their own
- * description that they pin a *client* obligation rather than a server one,
- * and neither can be dispatched against a conformant server without forging
- * the response it checks. The rest name a surface this server does not
- * serve: succession and signed delegations.
- * Everything else — including the cases that need a second principal, a
- * readable attachment reference, an adapter-level write, or a server
- * configured with a deadline no query can meet — is dispatched.
+ * A skip states its reason beside it. Some fixtures pin a *client*
+ * obligation, and can't be dispatched against a conformant server without
+ * forging the response they check; some describe a conformant server unlike
+ * this one; the rest name a surface this server does not serve, such as
+ * succession. Everything else — including the cases that need a second
+ * principal, a readable attachment reference, an adapter-level write, or a
+ * server configured with a deadline no query can meet — is dispatched.
  */
 import { Hono } from 'hono';
 import { describe, test, expect, beforeEach, afterEach } from 'vitest';
@@ -200,6 +199,9 @@ function assertCoverage(names: string[], handled: Set<string>, skipped: Set<stri
 
 describe('discovery fixtures', () => {
   const SKIPPED = new Set([
+    // Describes a conformant server that accepts no delegations. This one
+    // does, and lists the format so that a client can rely on it.
+    'discovery-advertises-did-challenge-auth',
     // Not a requirement this server can fail: the fixture describes a
     // *different* conformant server, one that neither resumes nor includes
     // records. This one does both — src/routes/wellknown.ts writes both
@@ -208,9 +210,6 @@ describe('discovery fixtures', () => {
     // only way to produce this response would be an override that lets it.
     // The obligation the fixture exists to pin is the client's.
     'discovery-advertises-a-feed-that-neither-resumes-nor-includes-records',
-    // Signed delegations are not served: POST /auth/token refuses every
-    // `delegationChain`, so discovery lists no `auth.delegations` format.
-    'discovery-advertises-delegated-auth',
   ]);
   const handled = new Set<string>();
 
@@ -234,14 +233,14 @@ describe('discovery fixtures', () => {
     }
   });
 
-  test('discovery-advertises-did-challenge-auth', async () => {
+  test('discovery-advertises-delegated-auth', async () => {
     const fixture = discoveryFixtures.find(
-      (f) => f.name === 'discovery-advertises-did-challenge-auth',
+      (f) => f.name === 'discovery-advertises-delegated-auth',
     )!;
     handled.add(fixture.name);
     const { status, data } = await req(t.app, fixture.method, fixture.path);
     expect(status).toBe(fixture.responseStatus);
-    expect((data as { auth?: { methods: string[] } }).auth).toEqual(fixture.responseBody!.auth);
+    expect((data as { auth?: unknown }).auth).toEqual(fixture.responseBody!.auth);
   });
 
   test('discovery-advertises-a-change-feed', async () => {
@@ -3394,11 +3393,7 @@ describe('auth handshake fixtures', () => {
     t.ctx.nonces.seedForTesting(AUTH_FIXTURE_NONCE, AUTH_FIXTURE_DID, new Date(Date.now() + ttlMs));
   }
 
-  const SKIPPED = new Set([
-    // Signed delegations are not served: POST /auth/token issues no token
-    // for a request carrying a `delegationChain`.
-    'auth-token-issues-delegated-token',
-  ]);
+  const SKIPPED = new Set<string>();
   const handled = new Set<string>();
 
   test('auth-challenge-issues-nonce', async () => {
@@ -3441,6 +3436,21 @@ describe('auth handshake fixtures', () => {
     expect(typeof d.token).toBe('string');
     expect(d.principalId).toBe(AUTH_FIXTURE_DID);
     expect(d.subjectId).toBe(AUTH_FIXTURE_DID);
+  });
+
+  test('auth-token-issues-delegated-token', async () => {
+    const fixture = authTokenFixtures.find((f) => f.name === 'auth-token-issues-delegated-token')!;
+    handled.add(fixture.name);
+    seedFixtureNonce();
+    const { status, data } = await req(t.app, fixture.method, fixture.path, {
+      body: fixture.requestBody,
+    });
+    expect(status).toBe(fixture.responseStatus);
+    const expected = fixture.responseBody as { principalId: string; subjectId: string };
+    const d = data as { token: string; principalId: string; subjectId: string };
+    expect(typeof d.token).toBe('string');
+    expect(d.principalId).toBe(expected.principalId);
+    expect(d.subjectId).toBe(expected.subjectId);
   });
 
   test('auth-token-rejects-delegation-to-another-key', async () => {

@@ -32,7 +32,7 @@ A query param or JSON body key an endpoint doesn't define is refused with `400` 
     },
     "limits": { "attachmentBytes": 52428800, "contentBytes": 1048576 }
   },
-  "auth": { "methods": ["did-challenge"] },
+  "auth": { "methods": ["did-challenge"], "delegations": ["ucan/dlg@1.0.0"] },
   "changes": { "transports": ["sse"], "resume": true, "records": true },
   "installs": { "requests": true },
   "blobs": { "list": true },
@@ -40,7 +40,7 @@ A query param or JSON body key an endpoint doesn't define is refused with `400` 
 }
 ```
 
-`version` is the wire protocol's own `MAJOR.MINOR` version (from `@haverstack/wire-types`' `WIRE_PROTOCOL_VERSION`), not this server's software version — a client refuses to `open()` a server whose major differs from its own; a minor difference is never a refusal in either direction. `capabilities.limits.attachmentBytes` and `contentBytes` are this server's own enforced ceilings (413 past either), letting a client pre-check and get a typed error instead of burning a round trip. `auth: { methods: ["did-challenge"] }` is always present — this server always implements the DID challenge-response handshake described below.
+`version` is the wire protocol's own `MAJOR.MINOR` version (from `@haverstack/wire-types`' `WIRE_PROTOCOL_VERSION`), not this server's software version — a client refuses to `open()` a server whose major differs from its own; a minor difference is never a refusal in either direction. `capabilities.limits.attachmentBytes` and `contentBytes` are this server's own enforced ceilings (413 past either), letting a client pre-check and get a typed error instead of burning a round trip. `auth.methods` and `auth.delegations` are always present — this server always implements the DID challenge-response handshake described below, and always accepts a [signed delegation](#signed-delegations) with it, in the format `delegations` names.
 
 `changes` is a top-level field, not part of `capabilities` — a client checks it and fails locally at `open()` rather than discovering a missing feed as a 404 partway through a connection. `transports` lists what it speaks (`sse` is the only one this version defines); `resume` is `true` — `GET /changes` mints and honors resume cursors; `records` is `true` because `GET /changes` already honors `?include=record` unconditionally. Both `resume` and `records` false is also a fully conformant response for a server that doesn't implement either — see [Change feed](#change-feed) below.
 
@@ -55,7 +55,7 @@ A query param or JSON body key an endpoint doesn't define is refused with `400` 
 | POST   | `/auth/challenge` | None | Request a nonce to prove control of a DID |
 | POST   | `/auth/token`     | None | Redeem a signed nonce for a bearer token  |
 
-Both endpoints are unauthenticated — they're how a token is earned in the first place. This is the DID challenge-response handshake: a client proves it holds the private key behind a `did:key` DID, and the server issues a bearer token for that DID without any out-of-band secret handoff. `POST /tokens` (owner-only, see [Entity & Tokens](#entity--tokens)) remains as the owner's separate escape hatch for admin-issued and delegated tokens.
+Both endpoints are unauthenticated — they're how a token is earned in the first place. This is the DID challenge-response handshake: a client proves it holds the private key behind a `did:key` DID, and the server issues a bearer token for that DID without any out-of-band secret handoff. With a signed delegation, the token acts for the identity that signed it. `POST /tokens` (owner-only, see [Entity & Tokens](#entity--tokens)) remains as the owner's separate escape hatch for admin-issued and delegated tokens.
 
 ```
 POST /auth/challenge   { "did": "did:key:z6Mk..." }
@@ -63,19 +63,20 @@ POST /auth/challenge   { "did": "did:key:z6Mk..." }
 
 POST /auth/token       { "did": "...", "nonce": "...", "signature": "..." }
                      → { "token": "...", "expiresAt": "...", "principalId": "...", "subjectId": "..." }
+
+POST /auth/token       { "did": "...", "nonce": "...", "signature": "...", "delegationChain": ["glhA..."] }
+                     → { "token": "...", "expiresAt": "...", "principalId": "<did>", "subjectId": "<chain's subject>" }
 ```
 
 `signature` is base64url. What gets signed is not the nonce alone but a domain-separated payload built by `buildAuthChallengePayload()` in `@haverstack/core/wire` — `haverstack-auth-v1\n<origin>\n<did>\n<nonce>` — where `<origin>` is this server's own configured public origin (`BASE_URL`), never a request header. Binding the origin into the signed payload is what stops a signature obtained for one server from being redeemed at another. `verifyAuthChallenge()` verifies it server-side; a client uses `signAuthChallenge()` / `didCredentialFromKeypair()` from the same module so both sides build the identical payload.
 
-`POST /auth/token` never delegates: `principalId` and `subjectId` in the response are always equal, since proving key possession proves the principal and says nothing about whom that key may act for. A delegated token is only ever asserted by the owner out of band, via `POST /tokens`' `subjectId`.
+Without `delegationChain`, `principalId` and `subjectId` in the response are both `did`: proving key possession proves the principal and says nothing about whom that key may act for. A request body cannot name a subject.
 
-The handshake does not accept signed delegations: a request carrying a well-formed `delegationChain` is answered `401` `invalid_delegation` and issues no token, and it spends the nonce it names. A `delegationChain` that is not a non-empty array of base64url strings is `422`. Discovery advertises no `auth.delegations`.
+`delegationChain` is a [UCAN chain](#signed-delegations) from a subject to `did`, as base64url envelopes, root first. The nonce is redeemed and the signature verified first, then the chain is verified. The token's `principalId` is `did`, its `subjectId` is the chain's subject, and the chain is stored with it and checked again on every request. A chain that does not decode, or that core refuses — not addressed to `did`, expired, revoked and so on — is answered `401` `invalid_delegation` and issues no token. It spends the nonce, as every redemption attempt does. A `delegationChain` that is not a non-empty array of base64url strings is `422`. The whole request is subject to the JSON body limit (`capabilities.limits.contentBytes`).
 
-A nonce is single-use, bound to the DID it was issued for, and expires per the `expiresAt` `POST /auth/challenge` returns (5 minutes). Redeeming it — successfully or not — spends it; a second redemption of the same nonce always fails. A redemption naming a _different_ DID than the nonce was issued to spends nothing, so a third party who learns a nonce cannot burn it out from under its holder.
+A token request is accepted from a `did:key` holding an Ed25519, P-256 or secp256k1 key, the same keys a delegation can be addressed to and signed by. Ed25519 signatures are strict RFC 8032; P-256 and secp256k1 signatures are the 64-byte compact form with low-S, over SHA-256. Web Crypto's ECDSA output can have a high S, so a client signing with it must normalize first. Any other DID method, a DID with a fragment, and a `did:key` longer than 128 characters are refused with `invalid_did`. So is a chain with a longer issuer, as `invalid_delegation`.
 
-Both endpoints require a `did:key`. Other DID methods are well-formed DIDs but are refused with `invalid_did`: verification decodes the Ed25519 public key straight out of the DID, so no other method could produce a signature this server can check.
-
-Handshake-issued tokens carry the label `did-challenge` and a 7-day expiry. The label is what makes them distinguishable in `GET /tokens` from tokens the owner minted deliberately — the two are otherwise identical rows. Expired tokens are reclaimed periodically rather than accumulating.
+Handshake-issued tokens carry the label `did-challenge`, or `did-delegation` when issued on a chain, and a 7-day expiry either way; a chain that expires sooner ends the session then. The labels are what make them distinguishable in `GET /tokens` from tokens the owner minted deliberately, and from a subject the owner asserted out of band via `POST /tokens`' `subjectId`. `GET /tokens` never returns a chain. Expired tokens are reclaimed periodically rather than accumulating.
 
 ### Auth errors
 
@@ -83,11 +84,11 @@ Auth failures use their own vocabulary, deliberately outside the `WireErrorCode`
 
 | Code                 | Status | Meaning                                               | Retryable |
 | -------------------- | ------ | ----------------------------------------------------- | --------- |
-| `invalid_did`        | 400    | Not a well-formed `did:key`                           | No        |
+| `invalid_did`        | 400    | Not a `did:key` this server can verify                | No        |
 | `unknown_nonce`      | 401    | Never issued, already spent, or issued to another DID | Yes       |
 | `expired_nonce`      | 401    | Past `expiresAt`                                      | Yes       |
 | `invalid_signature`  | 401    | Does not verify against the payload                   | No        |
-| `invalid_delegation` | 401    | The request carries a `delegationChain`               | No        |
+| `invalid_delegation` | 401    | `delegationChain` won't decode or is refused          | No        |
 
 The retryable column is why these carry a `code` at all rather than being bodyless 401s, as a refused session is: a stale or unknown nonce means re-run the handshake once from `POST /auth/challenge`; a rejected signature will be rejected identically forever, so a client that retried it would loop. `unknown_nonce` deliberately does not distinguish "never issued" from "already spent" from "issued to a different DID" — the three differ only in what an attacker would learn.
 
@@ -497,11 +498,11 @@ Withdrawal is a soft delete, and only deletion withdraws a grant. `DELETE /recor
 
 ### Principal and subject
 
-A token names two identities: the **principal**, who authenticated (governs authority — grant lookups, the reshare gate), and the **subject**, who the principal acts for (governs attribution — `record.createdBy.subjectId` on writes, `-own` matching). They're equal unless the token was issued with a distinct `subjectId`. A delegated write stamps both into `createdBy` (and `updatedBy`): `subjectId` is the subject, and `principalId` is present when the two differ. `GET /records` and `POST /records/query` can filter on either via `createdBySubject`/`createdByPrincipal`. Effective authority under delegation is the intersection of both parties' grants — a delegated app can't act beyond what the subject itself also permits.
+A token names two identities: the **principal**, who authenticated (governs authority — grant lookups, the reshare gate), and the **subject**, who the principal acts for (governs attribution — `record.createdBy.subjectId` on writes, `-own` matching). They're equal unless the token was issued with a distinct `subjectId`: by the owner via `POST /tokens`, or at [the handshake](#authentication) on a [signed delegation](#signed-delegations). A delegated write stamps both into `createdBy` (and `updatedBy`): `subjectId` is the subject, and `principalId` is present when the two differ. `GET /records` and `POST /records/query` can filter on either via `createdBySubject`/`createdByPrincipal`. Effective authority under delegation is the intersection of both parties' grants — a delegated app can't act beyond what the subject itself also permits.
 
 ### Signed delegations
 
-A token may carry a signed delegation: a UCAN chain by which a subject authorizes an app to act for them with their own signature. The server verifies it with `@haverstack/ucan`, for `did:key` identities only, and core checks it on every operation, so expiry and revocation take effect at once. The session reaches what the principal and the subject are both granted, the delegation counting on the principal's side. No endpoint issues a token from a chain, and discovery advertises no `auth.delegations`. See core's [Access control § Signed delegations](https://github.com/haverstack/core/blob/main/docs/spec/access-control.md#signed-delegations).
+A token may carry a signed delegation: a UCAN chain by which a subject authorizes an app to act for them with their own signature. The server verifies it with `@haverstack/ucan`, for `did:key` identities only, and core checks it on every operation, so expiry and revocation take effect at once. The session reaches what the principal and the subject are both granted, the delegation counting on the principal's side. An app earns such a token by sending the chain as `delegationChain` to [`POST /auth/token`](#authentication), and discovery lists the accepted format, `ucan/dlg@1.0.0`, in `auth.delegations`. See core's [Access control § Signed delegations](https://github.com/haverstack/core/blob/main/docs/spec/access-control.md#signed-delegations).
 
 Once a chain no longer holds — expired, revoked, or otherwise refused by core — every request on its token answers a bodyless `401`.
 

@@ -1,15 +1,24 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { generateDidKeypair } from '@haverstack/core/did';
-import { signAuthChallenge, base64urlEncode } from '@haverstack/core/wire';
+import {
+  signAuthChallenge,
+  buildAuthChallengePayload,
+  didCredentialFromKeypair,
+  base64urlEncode,
+} from '@haverstack/core/wire';
+import type { DidCredential } from '@haverstack/core/wire';
 import type { DidKeypair } from '@haverstack/core/did';
+import { issueDelegation } from '@haverstack/ucan';
 import {
   buildTestApp,
   req,
   TEST_BASE_URL,
   TEST_TOKEN,
   OTHER_ENTITY_ID,
+  familyOf,
   type TestApp,
 } from '../setup.js';
+import { ecdsaCredential } from '../ecdsaCredential.js';
 
 const NOTE_TYPE_ID = 'com.example.test/note@1';
 
@@ -105,23 +114,6 @@ describe('POST /auth/token', () => {
     // The issued token actually authenticates as that DID.
     const session = await t.ctx.tokens.lookupToken(d.token);
     expect(session).toEqual({ principalId: keypair.did, subjectId: keypair.did });
-  });
-
-  it('refuses a delegationChain with invalid_delegation, issuing no token', async () => {
-    const keypair = await generateDidKeypair();
-    const { nonce, signature } = await challengeAndSign(t, keypair);
-    const body = { did: keypair.did, nonce, signature };
-
-    const { status, data } = await req(t.app, 'POST', '/auth/token', {
-      body: { ...body, delegationChain: ['glhA'] },
-    });
-    expect(status).toBe(401);
-    expect((data as { error: { code: string } }).error.code).toBe('invalid_delegation');
-    expect(await t.ctx.tokens.listTokens()).toEqual([]);
-
-    // The refused request spends the nonce like any other redemption.
-    const retry = await req(t.app, 'POST', '/auth/token', { body });
-    expect((retry.data as { error: { code: string } }).error.code).toBe('unknown_nonce');
   });
 
   it('refuses a client naming its own subject', async () => {
@@ -276,7 +268,7 @@ describe('handshake input hardening', () => {
     await t.cleanup();
   });
 
-  // A DID whose method core cannot verify can never redeem the nonce a
+  // A DID whose method this server cannot verify can never redeem the nonce a
   // challenge would issue, so issuing one is pure storage spent on a
   // handshake guaranteed to fail. Refused up front instead.
   it.each(['did:web:example.com', 'did:plc:ewvi7nxzyoun6zhxrhs64oiz'])(
@@ -304,9 +296,9 @@ describe('handshake input hardening', () => {
       .prepare('SELECT COUNT(*) AS n FROM nonces')
       .get();
     expect(rows.n).toBe(0);
-    // Tight timeout on purpose: refusing this rests on core screening the
-    // length before it decodes, and a lost screen surfaces as a hang rather
-    // than a wrong answer.
+    // Tight timeout on purpose: refusing this rests on screening the length
+    // before decoding, and a lost screen surfaces as a hang rather than a
+    // wrong answer.
   }, 5_000);
 
   // `null` is valid JSON but not a readable body: indexing a field off it
@@ -468,5 +460,219 @@ describe('invalid bearer credentials', () => {
   it('rejects an unknown token on a requireAuth() route with 401 too', async () => {
     const { status } = await req(t.app, 'GET', '/entity', { token: 'not-a-real-token' });
     expect(status).toBe(401);
+  });
+});
+
+/** A token request's body, over a freshly issued nonce, signed by `credential`. */
+async function handshakeBody(t: TestApp, credential: DidCredential) {
+  const { did } = credential;
+  const { data } = await req(t.app, 'POST', '/auth/challenge', { body: { did } });
+  const { nonce } = data as { nonce: string };
+  const signature = await credential.sign(
+    buildAuthChallengePayload({ origin: TEST_BASE_URL, did, nonce }),
+  );
+  return { did, nonce, signature: base64urlEncode(signature) };
+}
+
+const errorCode = (data: unknown) => (data as { error: { code: string } }).error.code;
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+describe('handshake key types', () => {
+  let t: TestApp;
+  beforeEach(async () => {
+    t = await buildTestApp();
+  });
+  afterEach(async () => {
+    await t.cleanup();
+  });
+
+  it.each(['ES256', 'ES256K'] as const)('signs in a %s did:key identity', async (alg) => {
+    const credential = ecdsaCredential(alg);
+    const { status, data } = await req(t.app, 'POST', '/auth/token', {
+      body: await handshakeBody(t, credential),
+    });
+    expect(status).toBe(200);
+    expect(data).toMatchObject({ principalId: credential.did, subjectId: credential.did });
+  });
+
+  it.each(['ES256', 'ES256K'] as const)('rejects another key signing for a %s DID', async (alg) => {
+    const { did } = ecdsaCredential(alg);
+    const { status, data } = await req(t.app, 'POST', '/auth/token', {
+      body: await handshakeBody(t, { did, sign: ecdsaCredential(alg).sign }),
+    });
+    expect(status).toBe(401);
+    expect(errorCode(data)).toBe('invalid_signature');
+  });
+
+  it.each([
+    ['another DID method', 'did:web:example.com'],
+    ['a did:key with a fragment', 'did:key:z6Mkfsz9oK6i2355mvEwtDYdAmqCN6kmQETThJtARfj9iGum#k'],
+    [
+      'a did:key of an unaccepted key type',
+      'did:key:z6LSbysY2xFMRpGMhb7tFTLMpeuPRaqaWM1yECx2AtzE3KCc',
+    ],
+    ['a did:key that is not base58', 'did:key:z0OIl'],
+  ])('refuses %s as invalid_did on both endpoints', async (_name, did) => {
+    for (const [path, body] of [
+      ['/auth/challenge', { did }],
+      ['/auth/token', { did, nonce: 'x', signature: 'y' }],
+    ] as const) {
+      const { status, data } = await req(t.app, 'POST', path, { body });
+      expect(status).toBe(400);
+      expect(errorCode(data)).toBe('invalid_did');
+    }
+  });
+});
+
+describe('POST /auth/token with a delegationChain', () => {
+  let t: TestApp;
+  let subject: DidCredential;
+  let app: DidCredential;
+  beforeEach(async () => {
+    t = await buildTestApp();
+    subject = didCredentialFromKeypair(await generateDidKeypair());
+    app = didCredentialFromKeypair(await generateDidKeypair());
+    await t.ctx.stack.defineType({
+      id: NOTE_TYPE_ID,
+      name: 'Note',
+      schema: { body: { kind: 'text' } },
+    });
+  });
+  afterEach(async () => {
+    await t.cleanup();
+  });
+
+  const delegate = (opts: { audience?: string; exp?: number } = {}) =>
+    issueDelegation({
+      issuer: subject,
+      audience: opts.audience ?? app.did,
+      subject: subject.did,
+      cmd: '/haverstack/record/read',
+      pol: [['==', '.baseId', familyOf(NOTE_TYPE_ID)]],
+      exp: opts.exp ?? nowSeconds() + 3600,
+    });
+
+  const redeem = (body: object) => req(t.app, 'POST', '/auth/token', { body });
+
+  async function expectRefused(chain: string[]) {
+    const body = await handshakeBody(t, app);
+    const { status, data } = await redeem({ ...body, delegationChain: chain });
+    expect(status).toBe(401);
+    expect(errorCode(data)).toBe('invalid_delegation');
+    expect(await t.ctx.tokens.listTokens()).toEqual([]);
+    return body;
+  }
+
+  it('issues a token acting for the chain subject, and keeps the chain', async () => {
+    const { bytes } = await delegate();
+    const before = Date.now();
+    const { status, data } = await redeem({
+      ...(await handshakeBody(t, app)),
+      delegationChain: [base64urlEncode(bytes)],
+    });
+    expect(status).toBe(200);
+    expect(data).toMatchObject({ principalId: app.did, subjectId: subject.did });
+
+    const { token, expiresAt } = data as { token: string; expiresAt: string };
+    const session = await t.ctx.tokens.lookupToken(token);
+    expect(session).toMatchObject({ principalId: app.did, subjectId: subject.did });
+    expect(session?.delegationChain?.map(base64urlEncode)).toEqual([base64urlEncode(bytes)]);
+
+    // The handshake's own lifetime, past the chain's one-hour expiry.
+    expect(new Date(expiresAt).getTime() - before).toBeGreaterThanOrEqual(7 * 24 * 60 * 60 * 1000);
+  });
+
+  it('labels the token apart from others in GET /tokens, without the chain', async () => {
+    const { bytes } = await delegate();
+    await redeem({
+      ...(await handshakeBody(t, app)),
+      delegationChain: [base64urlEncode(bytes)],
+    });
+
+    const { data } = await req(t.app, 'GET', '/tokens', { token: TEST_TOKEN });
+    const [row] = (data as { tokens: Array<Record<string, unknown>> }).tokens;
+    expect(row).toMatchObject({
+      principalId: app.did,
+      subjectId: subject.did,
+      label: 'did-delegation',
+    });
+    expect(row).not.toHaveProperty('delegationChain');
+    expect(JSON.stringify(data)).not.toContain(base64urlEncode(bytes));
+  });
+
+  it('refuses a chain addressed to another key', async () => {
+    const other = await generateDidKeypair();
+    const { bytes } = await delegate({ audience: other.did });
+    await expectRefused([base64urlEncode(bytes)]);
+  });
+
+  it('refuses an expired chain', async () => {
+    const { bytes } = await delegate({ exp: nowSeconds() - 3600 });
+    await expectRefused([base64urlEncode(bytes)]);
+  });
+
+  it('refuses a revoked chain', async () => {
+    const { bytes, cid } = await delegate();
+    await t.ctx.stack.create('_revocation@1', { cid });
+    await expectRefused([base64urlEncode(bytes)]);
+  });
+
+  it.each([
+    ['bytes that are no envelope', 'glhA'],
+    ['a base64url string of impossible length', 'a'],
+  ])('refuses %s', async (_name, link) => {
+    await expectRefused([link]);
+  });
+
+  // The verifier decodes each issuer as a key, at a cost quadratic in its
+  // length. The tight timeout turns a lost bound into a failure.
+  it('refuses an oversized issuer without decoding it as a key', async () => {
+    const { bytes } = await delegate();
+    // Rewritten in place: the subject names itself in `iss` and `sub`, and a
+    // longer CBOR text string needs only its own header changed.
+    const long = Buffer.from(`did:key:z${'a'.repeat(200_000)}`);
+    const header = Buffer.from([0x7a, 0, 0, 0, 0]);
+    header.writeUInt32BE(long.length, 1);
+    const original = Buffer.concat([
+      Buffer.from([0x78, subject.did.length]),
+      Buffer.from(subject.did),
+    ]);
+    let rest = Buffer.from(bytes);
+    const parts: Buffer[] = [];
+    for (let i = rest.indexOf(original); i !== -1; i = rest.indexOf(original)) {
+      parts.push(rest.subarray(0, i), header, long);
+      rest = rest.subarray(i + original.length);
+    }
+    expect(parts).toHaveLength(6);
+    await expectRefused([base64urlEncode(Buffer.concat([...parts, rest]))]);
+  }, 5_000);
+
+  it('spends the nonce on a refused chain', async () => {
+    const body = await expectRefused(['glhA']);
+    const retry = await redeem(body);
+    expect(errorCode(retry.data)).toBe('unknown_nonce');
+  });
+
+  it('checks the signature before it examines the chain', async () => {
+    const verify = vi.spyOn(t.ctx.stack as Required<typeof t.ctx.stack>, 'verifyDelegationChain');
+    const body = await handshakeBody(t, { did: app.did, sign: subject.sign });
+    const { data } = await redeem({ ...body, delegationChain: ['glhA'] });
+    expect(errorCode(data)).toBe('invalid_signature');
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it('answers a failure to check a chain with 500, not a refusal', async () => {
+    const { bytes } = await delegate();
+    vi.spyOn(
+      t.ctx.stack as Required<typeof t.ctx.stack>,
+      'verifyDelegationChain',
+    ).mockRejectedValue(new Error('store unavailable'));
+    const { status, data } = await redeem({
+      ...(await handshakeBody(t, app)),
+      delegationChain: [base64urlEncode(bytes)],
+    });
+    expect(status).toBe(500);
+    expect(errorCode(data)).toBe('internal');
+    expect(await t.ctx.tokens.listTokens()).toEqual([]);
   });
 });
