@@ -4,7 +4,7 @@ All routes are prefixed by the base URL. Requests are authenticated with a `Bear
 
 A query param or JSON body key an endpoint doesn't define is refused with `400` rather than ignored, and a boolean param takes only `true` or `false`.
 
-**Authentication is this server's; permission is core's.** A route that needs a session answers `401` without one. A `401` that refuses the session — a missing or invalid bearer token, or a [delegation chain](#signed-delegations) that no longer holds — has no body, on every endpoint. Every request is then served through the session's `ScopedStack`, whose refusals are the `403`s and `404`s below.
+**Authentication is this server's; permission is core's.** A route that needs a session answers `401` without one. A `401` that refuses the session — a missing or invalid bearer token, or a [delegation chain](#signed-delegations) that no longer holds — has no body. The one exception is a delegation chain at [`POST /identity/succeed`](#identity-succession), which answers it with `invalid_delegation`. Every request is then served through the session's `ScopedStack`, whose refusals are the `403`s and `404`s below.
 
 - **A body is validated before permission is decided**, so a malformed one is `400` or `422` whoever sends it.
 - **`GET /changes` subscribes before its stream opens**, so a refused subscription is an ordinary error response.
@@ -109,6 +109,8 @@ PATCH /entity/content   { "successor": "glhA..." }
 ```
 
 That is the owner's card. Any other identity's card takes the same patch at `PATCH /records/:id/content`. `PATCH /entity/content` answers `404` when the owner has no card (`OWNER_NAME` creates one at startup).
+
+Only the owner or the identity the card names may set `successor`, each acting alone. **It is set once**: a recorded `successor` can't be changed or removed, so check the key it names before sending it.
 
 ### Presenting the chain
 
@@ -356,7 +358,7 @@ A `purged` frame — from a purge — carries none of `record`, `parentId`, or t
 
 A record this connection may not read produces no frame at all — not an empty or redacted one — the same reasoning that keeps a count of the whole match off the query envelope: the existence of a change is itself a disclosure.
 
-`: keepalive` comment lines go out on an otherwise-idle connection periodically, same as any SSE comment — a conforming client ignores them. A connection whose bearer token is revoked or expires, or whose [delegation chain](#signed-delegations) no longer holds, is closed by the server rather than left delivering on stale authority; a reconnect gets the same bodyless `401` every other endpoint answers with, before any stream opens. A connection opened with `OWNER_TOKEN` is likewise closed once a [succession](./deployment.md#after-the-owner-is-succeeded) changes the owner, so that reconnecting gets the new owner's view. So is any connection opened with `includeUnlisted` whose session is no longer the owner's, and reconnecting with it gets `403`. A change of owner also leaves every earlier cursor `cursor_expired`. A resume buffer whose subscription was refused is dropped, so a cursor into it gets `cursor_expired` if the chain holds again. A connection that falls too far behind (more in-flight frames than it's draining) is also closed rather than queued without bound — a client that can't tell it missed something can't repair it either, so the server disconnects instead of silently dropping a frame.
+`: keepalive` comment lines go out on an otherwise-idle connection periodically, same as any SSE comment — a conforming client ignores them. A connection whose bearer token is revoked or expires, or whose [delegation chain](#signed-delegations) no longer holds, is closed by the server rather than left delivering on stale authority; a reconnect gets a bodyless `401` before any stream opens. A connection opened with `OWNER_TOKEN` is likewise closed once a [succession](./deployment.md#after-the-owner-is-succeeded) changes the owner, so that reconnecting gets the new owner's view. So is any connection opened with `includeUnlisted` whose session is no longer the owner's, and reconnecting with it gets `403`. A change of owner also leaves every earlier cursor `cursor_expired`. A resume buffer whose subscription was refused is dropped, so a cursor into it gets `cursor_expired` if the chain holds again. A connection that falls too far behind (more in-flight frames than it's draining) is also closed rather than queued without bound — a client that can't tell it missed something can't repair it either, so the server disconnects instead of silently dropping a frame.
 
 This server is single-process: `GET /changes` reports only writes made through this same process's `Stack`. A second process pointed at the same underlying storage would see nothing from this endpoint — worth knowing before running more than one instance against one stack.
 
@@ -558,7 +560,7 @@ A token names two identities: the **principal**, who authenticated (governs auth
 
 A token may carry a signed delegation: a UCAN chain by which a subject authorizes an app to act for them with their own signature. The server verifies it with `@haverstack/ucan`, for `did:key` identities only, and core checks it on every operation, so expiry and revocation take effect at once. The session reaches what the principal and the subject are both granted, the delegation counting on the principal's side. An app earns such a token by sending the chain as `delegationChain` to [`POST /auth/token`](#authentication), and discovery lists the accepted format, `ucan/dlg@1.0.0`, in `auth.delegations`. See core's [Access control § Signed delegations](https://github.com/haverstack/core/blob/main/docs/spec/access-control.md#signed-delegations).
 
-Once a chain no longer holds — expired, revoked, or otherwise refused by core — every request on its token answers a bodyless `401`.
+Once a chain no longer holds — expired, revoked, or otherwise refused by core — every request on its token answers a bodyless `401`, except [`POST /identity/succeed`](#identity-succession), which answers `invalid_delegation`.
 
 #### Revoking a delegation
 

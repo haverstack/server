@@ -38,7 +38,8 @@ afterEach(async () => {
 const succeed = (body: unknown, opts: { token?: string; path?: string } = { token }) =>
   req(app, 'POST', opts.path ?? '/identity/succeed', { token: opts.token, body });
 
-const loggedChain = () => logs.some((line) => line.includes('glhA'));
+const loggedAnyOf = (chain: string[]) =>
+  logs.some((line) => chain.some((link) => line.includes(link)));
 
 describe('POST /identity/succeed', () => {
   it('answers from and to, and logs them without the chain', async () => {
@@ -55,7 +56,7 @@ describe('POST /identity/succeed', () => {
       to: AUTH_FIXTURE_DID,
       requestId: expect.any(String),
     });
-    expect(loggedChain()).toBe(false);
+    expect(loggedAnyOf(CHAIN)).toBe(false);
   });
 
   it.each([
@@ -66,7 +67,7 @@ describe('POST /identity/succeed', () => {
 
     expect(status).toBe(401);
     expect(data).toMatchObject({ error: { code: 'invalid_delegation' } });
-    expect(loggedChain()).toBe(false);
+    expect(loggedAnyOf(delegationChain)).toBe(false);
   });
 
   it('refuses the owner a chain naming another identity', async () => {

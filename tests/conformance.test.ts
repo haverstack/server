@@ -22,8 +22,8 @@
  * A skip states its reason beside it. Some fixtures pin a *client*
  * obligation, and can't be dispatched against a conformant server without
  * forging the response they check; some describe a conformant server unlike
- * this one; the rest name a surface this server does not serve, such as
- * succession. Everything else — including the cases that need a second
+ * this one; the rest name a surface this server does not serve. Everything
+ * else — including the cases that need a second
  * principal, a readable attachment reference, an adapter-level write, or a
  * server configured with a deadline no query can meet — is dispatched.
  */

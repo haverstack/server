@@ -21,8 +21,8 @@ export function safeCompare(a: string, b: string): boolean {
 
 /**
  * The 401 that refuses a session: a missing or unusable credential, or a
- * delegation chain that no longer holds. Bodyless on every endpoint, per
- * docs/spec/wire-format.md § The taxonomy root.
+ * delegation chain that no longer holds. Bodyless, per docs/spec/wire-format.md
+ * § The taxonomy root; POST /identity/succeed alone codes a refused chain.
  */
 export const unauthorized = (c: Context<AppEnv>) => c.body(null, 401);
 
